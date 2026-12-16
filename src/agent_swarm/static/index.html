@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Agent Swarm</title>
+		<link rel="stylesheet" href="/static/style.css" />
+		<link rel="icon" href="/static/mark.svg" />
+		<script defer src="/static/app.js"></script>
+	</head>
+	<body>
+		<aside>
+			<div class="brand">
+				<img src="/static/mark.svg" width="31" height="31" alt="" />Agent Swarm
+			</div>
+			<nav id="nav"></nav>
+			<div class="asideFoot">
+				<div id="budget"></div>
+				<button data-page="Settings" id="settings">Run settings</button>
+			</div>
+		</aside>
+		<main>
+			<header>
+				<div class="crumb">
+					<span id="project">Agent Swarm</span><span class="slash">/</span><b id="page">Overview</b>
+				</div>
+				<div class="inline">
+					<span class="demo" id="mode"></span><span id="live">Connecting</span>
+				</div>
+			</header>
+			<div id="content">
+				<div class="title">
+					<h1 id="heading">Swarm overview</h1>
+					<div class="inline">
+						<button id="pause">Pause</button><button class="primary" id="new">+ New team</button>
+					</div>
+				</div>
+				<div id="view">Connecting to the controller…</div>
+			</div>
+		</main>
+		<dialog id="detail"><div id="detailBody"></div></dialog>
+		<dialog id="spawn">
+			<form id="extend">
+				<div class="row">
+					<h2>Add agent</h2>
+					<button type="button" class="close" aria-label="Close">×</button>
+				</div>
+				<label>Role<select name="role"></select></label>
+				<label>Model<select name="model"></select></label>
+				<div id="spawnError" class="red" role="alert"></div>
+				<button class="primary">Add to team</button>
+			</form>
+		</dialog>
+		<dialog id="form">
+			<form id="create">
+				<div class="row">
+					<h2>New team</h2>
+					<button type="button" class="close" aria-label="Close">×</button>
+				</div>
+				<label
+					>Team name<input
+						name="name"
+						required
+						pattern="[A-Za-z][A-Za-z0-9_\-]{0,39}"
+						placeholder="Helix"
+				/></label>
+				<label
+					>Research focus<input
+						name="focus"
+						required
+						maxlength="2000"
+						placeholder="Describe the team's objective"
+				/></label>
+				<div class="row">
+					<h3>Members</h3>
+					<button type="button" id="add">+ Add agent</button>
+				</div>
+				<div id="members"></div>
+				<p class="muted">Pick a different role and model for each agent.</p>
+				<div id="validation" role="alert"></div>
+				<button class="primary full">Create team</button>
+			</form>
+		</dialog>
+		<div id="toast" role="status" hidden></div>
+	</body>
+</html>

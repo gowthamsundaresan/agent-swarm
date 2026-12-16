@@ -1,0 +1,481 @@
+const $ = (id) => document.getElementById(id)
+const paths = {
+	Resources: 'M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1',
+	Overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+	Teams:
+		'M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2 M16 4a4 4 0 0 1 0 8 M18 14q4 1 4 6',
+	Experiments: 'M9 3h6 M10 3v7L4 20q0 1 1 1h14q1 0 1-1L14 10V3 M8 14h8',
+	Activity: 'M2 12h5l3-9 4 18 3-9h5',
+	Board: 'M4 4h16q1 0 1 1v12q0 1-1 1H9l-6 4V5q0-1 1-1 M7 9h10 M7 13h6',
+	Settings: 'M3 6h5 M12 6h9 M3 18h10 M17 18h4 M8 4h4v4H8z M13 16h4v4h-4z',
+	Agent:
+		'M5 6h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2 M12 6V2 M8 12v2 M16 12v2 M1 11v4 M23 11v4',
+	Trophy: 'M6 3h12v5a6 6 0 0 1-12 0z M6 5H2q0 7 6 7 M18 5h4q0 7-6 7 M12 14v6 M8 21h8',
+	Pause: 'M8 5v14 M16 5v14',
+	Play: 'M6 4l13 8-13 8z',
+	Arrow: 'M5 12h14 M14 7l5 5-5 5',
+	Plus: 'M5 12h14 M12 5v14',
+	Check: 'M4 12l5 5L20 6',
+	Clock: 'M12 2a10 10 0 1 0 .01 0 M12 6v6l4 2',
+	Atlas: 'M12 3 2 20h20z M7 20l5-9 5 9',
+	Nova: 'M12 2v20 M2 12h20 M5 5l14 14 M5 19 19 5',
+	Orbit: 'M12 5a7 7 0 1 0 .01 0 M3 19C-3 15 18 1 21 5S6 23 3 19Z'
+}
+const icon = (name, size = 18) =>
+	`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name] || paths.Agent}"/></svg>`
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';')
+const time = (t) => new Date(t * 1000).toTimeString().slice(0, 8)
+const colors = ['#b6fa73', '#ae9bfc', '#68ccf9', '#ffc078', '#ff96c1', '#6fe4d1']
+const dot = (active) => `<i class="dot ${active ? 'on' : ''}"></i>`
+const empty = (label) => `<p class="pad muted">${label}</p>`
+const pages = ['Overview', 'Teams', 'Experiments', 'Activity', 'Board', 'Resources']
+let s,
+	page = 'Overview',
+	detail = '',
+	chart = 'Work',
+	range = 60,
+	online = false,
+	filter = 'All',
+	toastTimer
+const teams = () => s.teams.filter((t) => t.state !== 'retired')
+const members = (t) => s.agents.filter((a) => a.team === t)
+const accent = (t) => colors[s.teams.findIndex((x) => x.name === t) % colors.length] || '#98a5b2'
+const agents = () => teams().flatMap((t) => members(t.name))
+const label = (k) =>
+	({ Board: 'Message board', Settings: 'Run settings', Overview: 'Swarm overview' })[k] || k
+const options = (arr, selected) =>
+	arr.map((x) => `<option ${x === selected ? 'selected' : ''}>${esc(x)}</option>`).join('')
+const close = '<button class="close" aria-label="Close">×</button>'
+$('nav').innerHTML = pages
+	.map(
+		(p) =>
+			`<button data-page="${p}" title="${p}">${icon(p)}${p === 'Board' ? label(p) : p}</button>`
+	)
+	.join('')
+$('settings').innerHTML = icon('Settings') + 'Run settings'
+$('settings').title = 'Run settings'
+$('new').innerHTML = icon('Plus', 16) + 'New team'
+function notify(text) {
+	$('toast').hidden = false
+	$('toast').textContent = text
+	clearTimeout(toastTimer)
+	toastTimer = setTimeout(() => ($('toast').hidden = true), 3400)
+}
+async function control(action) {
+	const r = await fetch('/control', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', 'X-Swarm': 'dashboard' },
+		body: JSON.stringify(action)
+	})
+	if (!r.ok) {
+		const e = await r.json()
+		throw Error(typeof e.detail === 'string' ? e.detail : e.detail[0].msg)
+	}
+	await refresh()
+}
+function live() {
+	const done = s && s.run.turns >= s.config.limits.turns && !s.agents.some((a) => a.lease)
+	const status = !online
+		? 'Offline'
+		: s?.run.paused
+			? 'Paused'
+			: s?.solved
+				? 'Solved'
+				: done
+					? 'Complete'
+					: 'Live'
+	$('live').innerHTML = dot(status === 'Live' || status === 'Solved') + status
+}
+function stats() {
+	const all = agents(),
+		busy = all.filter((a) => a.lease).length
+	const entries = [
+		['Agents', all.length, busy + ' working', 'Agent'],
+		['Teams', teams().length, 'of ' + s.config.limits.teams + ' allowed', 'Teams'],
+		['Experiments', s.totals.trials, s.totals.promotions + ' promoted', 'Experiments'],
+		['Best score', s.score, '+' + (s.score - s.baseline) + ' vs baseline', 'Trophy']
+	]
+	return `<div class="cards">${entries.map(([key, n, hint, glyph]) => `<div class="panel stat"><div class="metric">${key}${icon(glyph)}</div><div class="value">${n}<small class="${key === 'Best score' ? 'green' : ''}">${hint}</small></div></div>`).join('')}</div>`
+}
+function timeline() {
+	const now = s.completed_at || Date.now() / 1000,
+		start = now - range,
+		pct = (t) => 100 * Math.max(0, Math.min(1, (t - start) / range))
+	const lanes = agents()
+		.map((a) => {
+			const events = (s.history || []).filter(
+				(e) =>
+					e.actor === a.id ||
+					e.kind === 'recovered' ||
+					(['paused', 'retired'].includes(e.kind) && (!e.target || e.target === a.team))
+			)
+			let bars = '',
+				since = null
+			function bar(from, to, active) {
+				if (to < start) return
+				bars += `<span class="bar ${active ? 'now' : ''}" title="${a.id} · ${time(from)} – ${active ? 'now' : time(to)}" style="left:${pct(from)}%;width:${pct(to) - pct(from)}%"></span>`
+			}
+			if (chart === 'Work') {
+				for (const e of events) {
+					if (e.kind === 'started') since = e.at
+					else if (since !== null) {
+						bar(since, e.at, false)
+						since = null
+					}
+				}
+				if (since !== null) bar(since, now, true)
+			} else {
+				const spawn = s.timeline.find((e) => e.actor === a.id)
+				if (spawn) bar(spawn.at, now, false)
+			}
+			return `<div class="lane" style="--accent:${accent(a.team)}"><button class="plain" data-agent="${a.id}" title="${a.id}"><i class="swatch"></i>${a.role}</button><div class="bars">${bars}</div></div>`
+		})
+		.join('')
+	return `<section class="panel"><div class="panelHead"><h2>Agent timeline</h2><div class="inline tight"><select id="chart" aria-label="Timeline type">${options(['Work', 'Lifetime'], chart)}</select><select id="range" aria-label="Time range">${[60, 300, 3600].map((x) => `<option value="${x}" ${range === x ? 'selected' : ''}>${x === 3600 ? '1 hr' : x / 60 + ' min'}</option>`).join('')}</select></div></div>
+ <div class="timeline">${lanes || empty('Create a team to start.')}<div class="axis">${Array.from({ length: 6 }, (_, i) => `<span>${i === 5 ? (s.completed_at ? 'End' : 'Now') : time(start + (i * range) / 5).slice(range === 3600 ? 0 : 3, range === 3600 ? 5 : 8)}</span>`).join('')}</div>
+ <div class="legend">${teams()
+		.map((t) => `<span style="--accent:${accent(t.name)}"><i class="swatch"></i>${t.name}</span>`)
+		.join(
+			''
+		)}<span class="muted">${s.timeline.filter((e) => e.kind === 'spawned' && e.at >= start).length} spawned in range</span></div></div></section>`
+}
+function modelLabel(model) {
+	return esc(model.id + (model.profile ? ' · ' + model.harness + '/' + model.profile : ''))
+}
+function supervisorCard() {
+	const supervisor = s.agents.find((a) => a.id === 'supervisor')
+	if (!supervisor) return ''
+	return `<button class="panel supervisor" data-agent="supervisor">${icon('Agent')}<b>Orchestrator</b><span class="mono">${modelLabel(s.config.models[supervisor.model])}</span>${dot(supervisor.lease)}${icon('Arrow', 15)}</button>`
+}
+function agent(a) {
+	const model = s.config.models[a.model]
+	return `<button class="agent" data-agent="${a.id}"><span class="agentName">${a.role}<small>${modelLabel(model)}</small></span>${a.failures >= 3 ? '<span class="red">Stopped</span>' : dot(a.lease)}</button>`
+}
+function teamCards(all = false) {
+	return `<div class="teams">${
+		(all ? s.teams : teams())
+			.map(
+				(t) => `<section class="team panel" style="--accent:${accent(t.name)}">
+ <div class="panelHead"><div class="identity"><div class="emblem">${icon(['Atlas', 'Nova', 'Orbit'][s.teams.indexOf(t) % 3], 20)}</div><h2>${t.name}</h2></div>
+ <button class="plain" data-team="${t.name}" aria-label="Open ${t.name}">${t.state === 'active' ? members(t.name).length : t.state} ${icon('Arrow', 15)}</button></div>
+ <p class="muted">${esc(t.focus)}</p>${members(t.name).map(agent).join('')}</section>`
+			)
+			.join('') || empty('No active teams')
+	}</div>`
+}
+function events(list) {
+	return (
+		list
+			.map((e) => {
+				const glyph =
+					{
+						started: 'Play',
+						finished: 'Check',
+						promoted: 'Trophy',
+						message: 'Board',
+						spawned: 'Plus',
+						created: 'Teams',
+						evaluated: 'Experiments',
+						paused: 'Pause'
+					}[e.kind] || 'Activity'
+				return `<div class="event" style="--accent:${accent(e.actor.split('/')[0])}"><div class="eventIcon">${icon(glyph, 14)}</div><div class="eventBody"><div class="row"><b>${esc(e.actor.replace('/', ' / '))}</b><time>${time(e.at)}</time></div><p>${e.kind === 'message' ? '→ ' + esc(e.target) + ' · ' : ''}${e.kind === 'promoted' ? '<span class="green">Promoted </span>' : ''}${esc(e.text)}</p></div></div>`
+			})
+			.join('') || empty('No events yet')
+	)
+}
+function overview() {
+	return (
+		stats() +
+		`<div class="split"><div class="left">${supervisorCard()}${timeline()}<div class="section row"><h2>Teams</h2><button class="plain" data-page="Teams">View all ${icon('Arrow', 15)}</button></div>${teamCards()}</div>
+ <section class="panel feed"><div class="panelHead"><h2>Live activity</h2><button class="plain" data-page="Activity">View all ${icon('Arrow', 15)}</button></div><div class="list" id="recent">${events(s.events.filter((e) => !['finished', 'step'].includes(e.kind)).slice(0, 25))}</div></section></div>`
+	)
+}
+function resources() {
+	const h = s.host
+	return `<div class="cards">${[
+		['Execution', h.sandbox ? 'Docker' : 'Board only'],
+		['Running', h.tasks + ' / ' + s.config.limits.parallel],
+		['Host load', h.load + ' / ' + h.cpus],
+		['Disk free', (h.disk_free / 1073741824).toFixed(1) + ' GB']
+	]
+		.map(
+			([name, value]) =>
+				`<section class="panel stat"><small>${name}</small><h2>${value}</h2></section>`
+		)
+		.join('')}</div>
+ <section class="panel table"><div class="panelHead"><h2>Session usage</h2><small>Reported tokens</small></div>
+ <table><thead><tr><th>Agent</th><th>Model and account</th><th>Turns</th><th>Input</th><th>Output</th><th>Unread</th><th>Workspace</th></tr></thead><tbody>
+ ${s.agents.map((a) => `<tr><td><button class="plain" data-agent="${a.id}">${a.id}</button></td><td>${modelLabel(s.config.models[a.model])}</td><td>${a.turns}</td><td>${a.input_tokens.toLocaleString()}</td><td>${a.output_tokens.toLocaleString()}</td><td>${a.unread}</td><td>${Math.ceil((a.workspace_bytes - 2) / 1024)} KB</td></tr>`).join('')}
+ </tbody></table><p class="pad muted">Includes reported usage since session tracking began. Token counts are provider-specific and exclude unreported usage.</p></section>`
+}
+function progression() {
+	const points = [...s.progression].reverse()
+	return `<section class="panel progressPanel"><div class="panelHead"><h2>Solution history · main</h2><span class="pill">${esc(s.version)}</span></div><div class="progressTrack">${points.map((t) => `<div class="milestone"><strong>${t.score}</strong><b>${esc(t.actor)}</b><small class="mono">${t.revision?.slice(0, 8) || 'Publishing'}</small></div>`).join(icon('Arrow', 18))}</div></section>`
+}
+function experiments() {
+	return (
+		progression() +
+		`<div class="panel table"><table><thead><tr><th>Trial</th><th>Agent</th><th>Hypothesis & allocation</th><th>Score</th><th>Result</th></tr></thead><tbody>${s.trials.map((t) => `<tr><td>#${t.id}</td><td>${t.actor}</td><td><details data-id="${t.id}"><summary>${esc(t.hypothesis)}</summary><p class="mono">${esc(t.candidate)}</p></details></td><td>${t.score}</td><td>${t.promoted ? '<span class="green">Promoted</span><br>' + (t.revision?.slice(0, 8) || 'Pending Git') : 'Retained ' + t.previous}</td></tr>`).join('')}</tbody></table>${s.trials.length ? '' : empty('Awaiting the first evaluation')}</div>`
+	)
+}
+let replying = null
+function threads() {
+	const grouped = new Map()
+	for (const message of s.messages) {
+		if (!grouped.has(message.root)) grouped.set(message.root, [])
+		grouped.get(message.root).unshift(message)
+	}
+	return (
+		Array.from(
+			grouped.values(),
+			(thread) =>
+				`<article class="panel thread">${thread.map((m) => `<div class="${m.parent ? 'response' : ''}">${events([m])}<div class="threadActions"><small class="mono">#${m.seq}${m.parent ? ' ↳ #' + m.parent : ''}</small>${['global', 'operator'].includes(m.target) || m.actor === 'operator' || s.teams.some((t) => t.name === m.target) ? `<button class="plain" data-reply="${m.seq}">Reply</button>` : ''}</div></div>`).join('')}</article>`
+		).join('') || empty('No posts yet')
+	)
+}
+function setReply(seq) {
+	replying = seq
+	const recipient = $('send').elements.target
+	recipient.disabled = !!seq
+	$('replying').innerHTML = seq
+		? `<span>Replying to #${seq} · same audience</span><button class="plain" data-cancel="true">Cancel</button>`
+		: ''
+	$('send').elements.text.focus()
+}
+function board() {
+	replying = null
+	const targets = ['global', ...teams().map((t) => t.name), ...s.agents.map((a) => a.id)]
+	return `<div id="replying"></div><form id="send" class="compose"><select aria-label="Recipient" name="target">${options(targets, 'global')}</select><input name="text" required maxlength="2000" placeholder="Post an update or steer an agent…" aria-label="Message"><button class="primary">Send</button></form><section id="posts">${threads()}</section>`
+}
+let lastPost = 0
+function render() {
+	const latestPost = s.messages[0]
+	if (
+		latestPost &&
+		lastPost &&
+		latestPost.seq > lastPost &&
+		latestPost.actor !== 'operator' &&
+		page !== 'Board'
+	)
+		notify('New message from ' + latestPost.actor)
+	if (latestPost) lastPost = latestPost.seq
+	live()
+	$('project').textContent = s.config.name
+	$('heading').textContent = label(page)
+	$('page').textContent = page
+	$('mode').textContent = s.demo ? 'CPU demo' : 'Native CLI'
+	$('pause').innerHTML = s.run.paused
+		? icon('Play', 15) + 'Resume'
+		: icon('Pause', 15) + 'Pause swarm'
+	$('new').disabled =
+		teams().length >= s.config.limits.teams || agents().length >= s.config.limits.agents
+	document
+		.querySelectorAll('aside button')
+		.forEach((b) => b.classList.toggle('active', b.dataset.page === page))
+	$('budget').innerHTML =
+		`<div class="row">Turn budget ${icon('Clock', 15)}</div><div class="track"><div style="width:${(100 * s.run.turns) / s.config.limits.turns}%"></div></div><span class="mono">${s.run.turns} / ${s.config.limits.turns}</span>`
+	const scroll = $('recent')?.scrollTop || 0
+	const open = Array.from(document.querySelectorAll('details[open]')).map((d) => d.dataset.id)
+	if (page === 'Board' && $('send')) {
+		$('posts').innerHTML = threads()
+		const recipient = $('send').elements.target
+		const targets = ['global', ...teams().map((t) => t.name), ...s.agents.map((a) => a.id)]
+		if (recipient.options.length !== targets.length)
+			recipient.innerHTML = options(targets, recipient.value)
+	} else if (!['chart', 'range', 'filter'].includes(document.activeElement.id)) {
+		$('view').innerHTML =
+			page === 'Resources'
+				? resources()
+				: page === 'Overview'
+					? overview()
+					: page === 'Teams'
+						? teamCards(true)
+						: page === 'Experiments'
+							? experiments()
+							: page === 'Board'
+								? board()
+								: page === 'Activity'
+									? `<div class="panel"><div class="panelHead"><h2>Recent events</h2><select id="filter" aria-label="Filter by agent">${options(['All', ...s.agents.map((a) => a.id)], filter)}</select></div>${events(s.events.filter((e) => filter === 'All' || e.actor === filter))}</div>`
+									: `<section class="panel pad"><h2>${esc(s.config.name)}</h2><p class="muted section">${esc(s.instruction)}</p><p>Baseline · ${s.baseline} points</p><p class="section">${s.demo ? 'Simulated workers · no model calls' : 'Native harnesses · one process per turn'} · ${s.version}</p><pre class="mono" style="white-space:pre-wrap">${esc(JSON.stringify(s.config, null, 2))}</pre></section>`
+	}
+	if ($('recent')) $('recent').scrollTop = scroll
+	for (const d of document.querySelectorAll('details')) d.open = open.includes(d.dataset.id)
+	if ($('detail').open) renderDetail()
+}
+function spare(team) {
+	const current = members(team)
+	const roles = Object.keys(s.config.roles).filter(
+		(role) => !current.some((a) => a.role.toLowerCase() === role.toLowerCase())
+	)
+	const models = Object.keys(s.config.models).filter(
+		(model) =>
+			!current.some(
+				(a) => s.config.models[a.model].id.toLowerCase() === s.config.models[model].id.toLowerCase()
+			)
+	)
+	return {
+		roles,
+		models,
+		can: roles.length && models.length && agents().length < s.config.limits.agents
+	}
+}
+$('extend').onsubmit = async (e) => {
+	e.preventDefault()
+	try {
+		await control({
+			kind: 'spawn',
+			team: detail,
+			member: Object.fromEntries(new FormData(e.target))
+		})
+		$('spawn').close()
+	} catch (err) {
+		$('spawnError').textContent = err.message
+	}
+}
+function renderDetail() {
+	const a = s.agents.find((a) => a.id === detail),
+		t = s.teams.find((t) => t.name === detail)
+	const entries = s.events.filter(
+		(e) => e.actor === detail || e.target === detail || e.actor.startsWith(detail + '/')
+	)
+	const info = a
+		? `<p class="section muted">${esc(s.config.roles[a.role] || 'Coordinates the swarm')}</p><div class="row"><span class="mono">${modelLabel(s.config.models[a.model])}</span>${a.turns} turns · ${a.lease ? 'Working' : a.failures >= 3 ? 'Stopped' : 'Idle'}</div><div class="sessionInfo"><small>Swarm identity</small><p class="mono">${a.identity}</p><small>Native session</small><p class="mono">${a.native || 'No recorded session yet'}</p><small>${a.unread} unread · ${a.input_tokens.toLocaleString()} input · ${a.output_tokens.toLocaleString()} output tokens</small></div><button data-write="${a.id}">Message ${a.role}</button>`
+		: `<p class="section muted">${esc(t.focus)}</p>${members(t.name).map(agent).join('')}${t.state !== 'retired' ? `<div class="inline section wrap">${t.state === 'active' && spare(t.name).can ? '<button id="spawnMember">+ Add agent</button>' : ''}<button data-action="${t.state === 'paused' ? 'resume' : 'pause'}">${t.state === 'paused' ? 'Resume' : 'Pause'} team</button><button data-action="retire">Retire</button></div>` : ''}`
+	$('detailBody').innerHTML =
+		`<div class="row"><h2>${esc(detail.replace('/', ' / '))}</h2>${close}</div>${info}<h3 class="section">Recent activity</h3>${events(entries)}`
+}
+function addMember() {
+	const i = $('members').children.length
+	const roles = Object.keys(s.config.roles),
+		models = Object.keys(s.config.models)
+	const max = Math.min(roles.length, models.length, s.config.limits.agents - agents().length)
+	if (i >= max) return
+	$('members').insertAdjacentHTML(
+		'beforeend',
+		`<div class="member"><select aria-label="Role">${options(roles, roles[i])}</select><select aria-label="Model">${models.map((m, k) => `<option value="${m}" ${k === i ? 'selected' : ''}>${modelLabel(s.config.models[m])}</option>`).join('')}</select><button class="remove" aria-label="Remove member" type="button">−</button></div>`
+	)
+	$('add').disabled = i + 1 >= max
+}
+$('add').onclick = addMember
+$('new').onclick = () => {
+	$('create').reset()
+	$('members').innerHTML = ''
+	$('validation').textContent = ''
+	addMember()
+	addMember()
+	$('form').showModal()
+}
+$('create').onsubmit = async (e) => {
+	e.preventDefault()
+	const team = Object.fromEntries(new FormData(e.target))
+	team.members = Array.from($('members').children).map((row) => ({
+		role: row.children[0].value,
+		model: row.children[1].value
+	}))
+	try {
+		await control(team)
+		$('form').close()
+		notify('Team created')
+	} catch (err) {
+		$('validation').textContent = err.message
+	}
+}
+document.addEventListener('submit', async (e) => {
+	if (e.target.id !== 'send') return
+	e.preventDefault()
+	try {
+		await control(
+			replying
+				? { kind: 'reply', parent: replying, text: e.target.elements.text.value }
+				: { kind: 'post', ...Object.fromEntries(new FormData(e.target)) }
+		)
+		setReply(null)
+		e.target.elements.text.value = ''
+	} catch (err) {
+		notify(err.message)
+	}
+})
+document.addEventListener('change', (e) => {
+	const el = e.target
+	if (el.id === 'range') range = Number(el.value)
+	else if (el.id === 'chart') chart = el.value
+	else if (el.id === 'filter') filter = el.value
+	else return
+	el.blur()
+	render()
+})
+document.addEventListener('click', async (e) => {
+	const b = e.target.closest('button')
+	if (!b || !s) return
+	const d = b.dataset
+	try {
+		if (d.reply) setReply(Number(d.reply))
+		if (d.cancel) setReply(null)
+		if (d.write) {
+			$('detail').close()
+			page = 'Board'
+			render()
+			$('send').elements.target.value = d.write
+			$('send').elements.text.focus()
+		}
+		if (d.page) {
+			page = d.page
+			render()
+			window.scrollTo(0, 0)
+		}
+		if (b.id === 'pause') await control(s.run.paused ? 'resume' : 'pause')
+		if (b.classList.contains('close')) b.closest('dialog').close()
+		if (b.classList.contains('remove') && $('members').children.length > 1) {
+			b.parentNode.remove()
+			$('add').disabled = false
+		}
+		if (d.agent || d.team) {
+			detail = d.agent || d.team
+			renderDetail()
+			if (!$('detail').open) $('detail').showModal()
+		}
+		if (b.id === 'spawnMember') {
+			const { roles, models } = spare(detail)
+			$('extend').elements.role.innerHTML = options(roles, roles[0])
+			$('extend').elements.model.innerHTML = models
+				.map((key) => `<option value="${key}">${modelLabel(s.config.models[key])}</option>`)
+				.join('')
+			$('spawnError').textContent = ''
+			$('spawn').showModal()
+		}
+		if (d.action) {
+			if (
+				d.action === 'retire' &&
+				!confirm('Retire this team permanently? Its experiments will be kept.')
+			)
+				return
+			await control({ kind: d.action, team: detail })
+		}
+	} catch (err) {
+		notify(err.message)
+	}
+})
+let latest = 0
+async function refresh() {
+	const ticket = ++latest
+	const r = await fetch('/state', { cache: 'no-store' })
+	if (!r.ok) throw Error('Controller unavailable')
+	const next = await r.json()
+	if (ticket !== latest) return
+	s = next
+	online = true
+	render()
+}
+const stream = new EventSource('/events')
+stream.onmessage = () =>
+	refresh().catch(() => {
+		online = false
+		live()
+	})
+stream.onerror = () => {
+	online = false
+	live()
+}
+setInterval(() => {
+	if (s && online && page === 'Overview' && document.visibilityState === 'visible') render()
+}, 2000)

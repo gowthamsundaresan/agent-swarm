@@ -1,0 +1,35 @@
+name: Compute scheduling
+limits:
+  teams: 6
+  agents: 16
+  parallel: 3
+  turns: 10000
+  interval_seconds: 6
+models:
+  astra: {harness: codex, id: gpt-6.3-astra}
+  sol: {harness: codex, id: gpt-6.2-sol}
+  opus: {harness: claude, id: claude-opus-4-6}
+  sonnet: {harness: claude, id: claude-sonnet-4-6}
+roles:
+  Strategist: Explore new algorithms for balancing work.
+  Optimizer: Improve the best known allocation with local search.
+  Analyst: Identify bottlenecks in the current solution.
+  Researcher: Investigate alternative job orderings.
+teams:
+  - name: Atlas
+    focus: Load balancing
+    members:
+      - {role: Strategist, model: astra}
+      - {role: Optimizer, model: opus}
+      - {role: Analyst, model: sol}
+  - name: Nova
+    focus: Local search
+    members:
+      - {role: Researcher, model: sonnet}
+      - {role: Optimizer, model: astra}
+  - name: Orbit
+    focus: Job ordering
+    members:
+      - {role: Analyst, model: opus}
+      - {role: Strategist, model: sol}
+      - {role: Researcher, model: astra}

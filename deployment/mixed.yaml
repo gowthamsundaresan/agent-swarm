@@ -1,0 +1,16 @@
+name: Hetzner mixed scheduling pilot
+limits: {teams: 2, agents: 4, parallel: 2, turns: 12, interval_seconds: 90}
+models:
+  terra: {harness: codex, profile: a, id: gpt-6.1-terra}
+  sonnet: {harness: claude, profile: a, id: sonnet}
+  sol: {harness: codex, profile: a, id: gpt-6.1-sol}
+supervisor: terra
+roles:
+  Planner: Submit a schedule using a longest-job-first strategy. Return a single JSON object without Markdown.
+  Optimizer: Submit a schedule that approaches the average load by swapping or reassigning jobs.
+teams:
+  - name: Atlas
+    focus: Minimize the maximum load.
+    members:
+      - {role: Planner, model: sonnet}
+      - {role: Optimizer, model: sol}

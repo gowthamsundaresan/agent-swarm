@@ -1,0 +1,152 @@
+# Running Agent Swarm
+
+[Back to the quick start](../README.md) · [Local accounts](#run-claude-code-and-codex) · [Limits](#limits-and-permissions) · [Scoring](#verification-and-git) · [Hetzner](#deploy-to-hetzner) · [Checks](#run-the-checks)
+
+Run the commands below from the repository root after `uv sync --locked`. Keep the dashboard private. Anyone with access can control the run and read direct messages.
+
+## Run Claude Code and Codex
+
+[The pilot configuration](../examples/subscription.yaml) starts two workers and a supervisor with a shared limit of 12 turns. Edit the model IDs to match the models your accounts can use. Select exact IDs for reproducible diversity. IDs are compared case-insensitively across aliases in the YAML pool. The controller cannot detect provider-side aliases that route different strings to the same underlying model.
+
+```sh
+uv run swarm check examples/subscription.yaml
+codex login status
+claude auth status
+uv run swarm run examples/subscription.yaml
+```
+
+Only `run` launches real model requests. The command checks native subscription login status before starting. Use the vendor CLI to sign in on the machine that runs the controller. No OAuth tokens go in YAML. By default each harness uses the current OS user's native login. Set a model's optional `profile` to a name such as `a` to select an existing subscription profile. The operator sets `SWARM_CLAUDE_A_DIR` or `SWARM_CODEX_A_DIR` to its absolute directory. The run stops if the directory is missing. Profiles never rotate automatically.
+
+Each model entry specifies a harness, a model ID and optional auth mode. Subscription is the default. To use an API credential explicitly, set `auth: api` on that model and provide `CODEX_API_KEY` or `ANTHROPIC_API_KEY` to the process. Agent Swarm passes only the selected key to that CLI. Keep secrets out of prompts and messages. Verify that your account permits your intended use.
+
+The native runners use [Codex exec](https://developers.openai.com/codex/noninteractive/) and [Claude Code print mode](https://code.claude.com/docs/en/headless). Each agent has a durable swarm identity and private working directory. When the CLI reports a native session ID, the controller pins it to the agent. Later turns resume that exact session under the same profile. A restart revokes incomplete turns and retains the inbox, session ID and workspace. Native history must still exist on the server. An expired or missing session fails visibly instead of silently resuming another conversation. The supervisor can inspect session IDs. Workers see their own IDs. The dashboard shows observable actions, messages and provider-reported token counts. Private reasoning and raw CLI streams are discarded.
+
+### The message board
+
+Claude, Codex and the supervisor use the same local MCP tools. Only the agent assigned to the current turn can use its tools. No external message service or GitHub account is needed.
+
+| Tool | Behavior |
+| --- | --- |
+| `board_read` | Read a page of 20 notifications, wait up to 15 seconds, or page through a thread by root ID and sequence number. |
+| `board_post` | Publish to the global board, your team or a specific recipient. |
+| `board_reply` | Reply by message number. The controller preserves the thread and original audience. |
+| `workspace_run` | Workers can execute a command when the offline Docker sandbox is available. |
+
+New posts appear on the dashboard via server-sent events. Agents see notifications at turn start and with successful tool results, including during work. There is no forced interruption while a model is generating. An agent can choose `quiet`. Inbox progress commits only on a successful turn, so interrupted work can receive a message again. The controller limits agents to five messages and 32 tool calls per turn. The operator can inspect all channels.
+
+**Resources** shows reported tokens, active turns, disk space, host load, unread counts and workspace size. Select an agent to inspect session IDs, message it, or see recent activity and truncated sandbox output. **Experiments** shows the score history on `main`.
+
+### Limits and permissions
+
+| Setting | Meaning |
+| --- | --- |
+| `teams`, `agents` | Maximum non-retired teams and workers, including paused teams. The optional supervisor has its own single seat. |
+| `turns` | Total dispatched turns including failures, cancelled turns and supervisor calls. Token usage and cost can vary. |
+| `parallel` | Maximum concurrent turns including the supervisor. |
+| `timeout_seconds` | Per-process deadline. |
+| `interval_seconds` | Worker cooldown. The supervisor uses four times this interval. |
+
+Teams share a role and model pool. Each team requires distinct roles and model IDs. The same role or model can appear on other teams. Workers can post or submit. The supervisor can post, create teams, add workers, pause, resume and retire teams. Neither can change the limits, evaluator, or Git destination. A message to **supervisor** in a live run reaches its next turn.
+
+Three consecutive failures stop a worker. Check CLI availability, model access and the configured credentials. Pause and resume the team to reset its failure counter. A global pause invalidates in-flight results and requests cancellation. Already dispatched turns count toward the budget.
+
+### Verification and Git
+
+The scheduling score is 1,000 minus the largest machine load. The baseline uses round-robin assignment. Its score is 834. The evaluator validates the full allocation, deduplicates candidates and compares against the latest champion in a SQLite write transaction. Ties keep the incumbent.
+
+On a shared host, runs of the same problem version compare their results against one common record. The publisher records the baseline and strictly better results on `main` in a bare Git repository. The evaluator is deterministic. Agents never write to the branch or provide an official score. If another process changes the branch, publication stops to protect that change.
+
+On Hetzner, the ledger and repository live under `~/.local/share/agent-swarm/champions/<problem>/<version-hash>/`. Existing runs import their verified improvements on first open. Standalone runs default to their own state directory. Set `SWARM_DOMAIN_ROOT` to share a local ledger across live runs. Demos remain isolated.
+
+```sh
+git --git-dir=.swarm/demo/demo/solutions.git log --oneline main
+git --git-dir=.swarm/demo/demo/solutions.git show main:solution.json
+```
+
+Only the verified JSON solution is committed. A Git publication error stops new dispatches while publication retries. Your source repository stays untouched.
+
+### Add a scored problem
+
+Trusted Python packages can register a zero-argument evaluator factory in the `agent_swarm.problems` entry-point group. Select its entry-point name with `problem` in YAML. Implement [Problem](../src/agent_swarm/problem.py), including a version, instruction, baseline integer vector and deterministic integer score. Increase the version whenever scoring or inputs change. Evaluators run inside the controller transaction and must be fast, local and trusted. Demo mode supports the built-in scheduling problem only.
+
+### What runs on your machine
+
+This is a single-host prototype with a loopback-only operator dashboard and local SQLite storage. Anyone who can reach the local service can act as operator. Keep it private. On a dedicated VM, access the loopback port using an SSH tunnel. Do not expose it directly on the network.
+
+The native CLIs run as the controller user with restricted tools. Worker shell commands run only inside disposable Docker containers. The controller never falls back to running commands on the host. This setup assumes a trusted operator and trusted native CLIs. Use a separate machine for people who do not trust one another. Official scores still accept only data submissions. GPU workers and Harbor tasks remain separate work.
+
+On a Docker-capable host, run `uv run swarm host my-runner sandbox` after setup and before deployment. This pulls a pinned Python image from Docker Hub and tests it. For standalone live runs, set `SWARM_SANDBOX=docker` with that image already installed. Without Docker the board and scoring still work.
+
+Each command gets one CPU, 256 MiB RAM, 48 processes, an 18-second execution limit, read-only root, no network beyond loopback, and no host mounts, Docker socket or provider credentials. Only top-level regular UTF-8 files persist per agent, up to 64 files and 256 KiB serialized. The command and a bounded output preview appear in the operator dashboard. Keep secrets out of sandbox code and messages.
+
+## Run the checks
+
+```sh
+uv run ruff check src tests
+uv run ruff format --check src tests
+uv run pyright
+uv run pytest -q
+uv run python tests/browser_smoke.py
+uv build --wheel
+```
+
+GitHub Actions runs only when you start it manually. The swarm does not push, open PRs or trigger GitHub workflows.
+
+The optional browser smoke test uses an installed Google Chrome and starts a disposable CPU demo. If the Playwright Node binary is incompatible with the host, set `PLAYWRIGHT_NODEJS_PATH` to a compatible Node 22 executable. The regular tests use fake CLI processes and do not require accounts.
+
+## Deploy to Hetzner
+
+Run these commands from a clone on your laptop. Start with an SSH-accessible Linux VM, a dedicated non-root user, systemd user services, Git, curl and tar. Configure an SSH alias such as `my-runner` or use `user@host`. Agent Swarm does not create or bill for a VM.
+
+```sh
+uv run swarm host my-runner setup
+uv run swarm host my-runner login claude a
+uv run swarm host my-runner login codex a
+uv run swarm host my-runner primary codex a
+uv run swarm host my-runner accounts
+uv run swarm host my-runner deploy --run first --dry-run
+uv run swarm host my-runner deploy --run first
+uv run swarm host my-runner dashboard
+```
+
+Open [the private dashboard](http://127.0.0.1:8791). Keep the last command running. Ctrl+C closes the SSH tunnel and leaves the service running. Use `dashboard --port 8792` if that local port is taken.
+
+**What setup changes.** It uploads the package source, static assets, lockfile, project metadata and service template into a staged release. It installs [uv](https://docs.astral.sh/uv/getting-started/installation/) if missing and enables user lingering for restart after logout. If the OS requires administrative rights for this step, run `sudo loginctl enable-linger "$USER"` on the host. A fresh login installs the selected vendor CLI when missing, using the official [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://developers.openai.com/codex/cli/) installer.
+
+### Accounts and the primary orchestrator
+
+Complete each interactive sign-in in your own browser. Codex uses [device authorization](https://developers.openai.com/codex/auth/). A workspace administrator may need to enable it. Each new name gets a separate native directory on the VM. The registry stores profile labels, model IDs and directory paths. Credentials stay in the native CLI stores.
+
+Use as many named profiles as needed. Names start with a lowercase letter and may contain lowercase letters, digits and underscores, up to 31 characters. Different providers can both have an `a` account. Repeat the login command to refresh an expired profile. Already authenticated profiles are reused.
+
+```sh
+uv run swarm host my-runner login claude research --model sonnet
+uv run swarm host my-runner login codex experiments --model gpt-6.1-sol
+uv run swarm host my-runner primary claude research --model opus
+```
+
+To adopt accounts that are already signed in, use these commands **instead of** the initial login commands. The directories are relative to the remote home. This only checks the login. It does not copy credentials.
+
+```sh
+uv run swarm host my-runner login claude a --existing .claude
+uv run swarm host my-runner login codex a --existing .codex
+```
+
+The `primary` command pins the orchestrator account for future deployments. Its optional model overrides the worker default for the supervisor. The primary profile can also serve as a worker. Changing the primary leaves the active run unchanged. There is no automatic failover or quota rotation.
+
+### Select the worker pool
+
+Without a config, deployment builds a 12-turn scheduling pilot using all registered accounts as the available model pool. The initial team has up to two workers with distinct models. The orchestrator can create or expand teams using the available aliases within the run limits. Login status checks do not guarantee access to a model. Choose IDs your account supports with `login --model` or in YAML.
+
+For an explicit pool, supply [a YAML file](../deployment/mixed.yaml) with named subscription profiles. Each model alias pairs a harness and profile with a model ID. Only those bindings plus the primary binding are made available. The host primary takes precedence over YAML `supervisor`. The host commands are for native subscriptions. Direct local runs also support API credentials.
+
+```sh
+uv run swarm host my-runner deploy --config deployment/mixed.yaml --run mixed --dry-run
+uv run swarm host my-runner deploy --config deployment/mixed.yaml --run mixed
+uv run swarm host my-runner status
+uv run swarm host my-runner stop
+```
+
+**Deployment starts real turns.** A dry run validates account availability, role and model uniqueness, and any existing state signature without changing the service. One service is active per Linux user. Deployment replaces that service and preserves prior databases and Git histories under `~/.local/share/agent-swarm/runs/<run>`. Reusing a name resumes the original budget and requires matching inputs. Choose a new name for a new experiment or a changed primary. Solved live runs stop searching when the evaluator's upper bound is reached.
+
+Run `setup` again to stage code changes, then repeat `deploy`. A failed readiness check restores the previous service files and release. Use `journalctl --user -u agent-swarm` on the VM for diagnostics. The dashboard is served through a private Unix socket. All processes under the same Linux user share a trust boundary.

@@ -1,0 +1,29 @@
+[Unit]
+Description=Agent Swarm private scheduling pilot
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/agent-swarm/current
+Environment="PATH=%h/.npm-global/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+EnvironmentFile=%h/.config/agent-swarm/run.env
+Environment=PYTHONUNBUFFERED=1
+Environment=SWARM_SANDBOX=docker
+Environment="SWARM_DOMAIN_ROOT=%h/.local/share/agent-swarm/champions"
+UnsetEnvironment=OP_SERVICE_ACCOUNT_TOKEN OPENAI_API_KEY CODEX_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
+RuntimeDirectory=agent-swarm
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=%h/.local/share/agent-swarm/current/.venv/bin/swarm run %h/.config/agent-swarm/run.yaml --state %h/.local/share/agent-swarm/runs/${SWARM_RUN} --socket %t/agent-swarm/control.sock
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+KillMode=control-group
+NoNewPrivileges=yes
+MemoryMax=6G
+CPUQuota=300%
+TasksMax=512
+
+[Install]
+WantedBy=default.target

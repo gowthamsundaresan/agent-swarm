@@ -1,0 +1,33 @@
+[project]
+name = "agent-swarm"
+version = "0.1.0"
+description = "Bounded, observable teams for autonomous optimization"
+requires-python = ">=3.12"
+dependencies = ["fastapi>=0.115", "pydantic>=2.10", "uvicorn>=0.34", "pyyaml>=6"]
+
+[project.scripts]
+swarm = "agent_swarm.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.12"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "hypothesis",
+    "ruff",
+    "pyright",
+    "playwright",
+    "httpx2>=2.18.1",
+]
+
+[tool.pyright]
+include = ["src"]
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.13"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]

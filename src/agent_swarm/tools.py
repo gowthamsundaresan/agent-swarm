@@ -1,0 +1,193 @@
+"""One lease-bound MCP endpoint shared by the two native CLI adapters."""
+
+import asyncio
+import json
+import sys
+import tempfile
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from pydantic import Field, ValidationError
+
+from . import sandbox
+from .config import Post, Reply, Strict, Text
+from .store import Row, Store
+
+
+class Read(Strict):
+    wait_seconds: int = Field(default=0, ge=0, le=15)
+    root: int | None = Field(default=None, gt=0)
+    after: int = Field(default=0, ge=0)
+
+
+class Send(Strict):
+    text: Text
+    target: Text = "global"
+
+
+class Respond(Strict):
+    parent: int = Field(gt=0)
+    text: Text
+
+
+class Run(Strict):
+    command: str = Field(min_length=1, max_length=16000)
+
+
+TOOLS = {
+    "board_read": (
+        Read,
+        "Read new messages. Wait up to 15 seconds or fetch a thread using root and after.",
+    ),
+    "board_post": (
+        Send,
+        "Share a useful discovery or question with global, your team, or one agent ID.",
+    ),
+    "board_reply": (
+        Respond,
+        "Use only parent (integer message seq) and text. Do not send target. Audience is inherited.",
+    ),
+    "workspace_run": (
+        Run,
+        "Run a shell command in offline Python 3.13 Linux. Only small top-level UTF-8 files persist between commands.",
+    ),
+}
+
+
+class Turn:
+    def __init__(self, store: Store, agent: Row, can_run: bool):
+        self.store = store
+        self.actor = agent["id"]
+        self.lease = agent["lease"]
+        self.seen = agent["seen"]
+        self.native = agent["native"]
+        self.cwd = store.path.resolve().parent / "sessions" / agent["identity"]
+        self.cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.tools = {
+            n: spec
+            for n, spec in TOOLS.items()
+            if n != "workspace_run" or (can_run and self.actor != "supervisor")
+        }
+        self.lock = asyncio.Lock()
+        self.pending: set[asyncio.Task[None]] = set()
+        self.calls = 0
+
+    def inbox(self) -> list[Row]:
+        messages = self.store.inbox(self.actor, self.lease, self.seen)
+        if messages:
+            self.seen = messages[-1]["seq"]
+        return [m for m in messages if m["actor"] != self.actor]
+
+    async def call(self, name: str, args: Row) -> Row:
+        async with self.lock:
+            self.store.inbox(self.actor, self.lease, self.seen)
+            self.calls += 1
+            if name not in self.tools or self.calls > 32:
+                raise ValueError("Tool unavailable")
+            action = self.tools[name][0].model_validate(args)
+            data: Row = {}
+            if isinstance(action, Read):
+                if action.root:
+                    data["thread"] = self.store.inbox(
+                        self.actor, self.lease, action.after, action.root
+                    )
+                else:
+                    for _ in range(action.wait_seconds * 4):
+                        if self.store.inbox(self.actor, self.lease, self.seen):
+                            break
+                        await asyncio.sleep(0.25)
+            elif isinstance(action, Send):
+                self.store.act(
+                    self.actor, Post(text=action.text, target=action.target), self.lease
+                )
+            elif isinstance(action, Respond):
+                self.store.act(
+                    self.actor,
+                    Reply(kind="reply", parent=action.parent, text=action.text),
+                    self.lease,
+                )
+            else:
+                files = self.store.workspace(self.actor, self.lease)
+                self.store.record(
+                    self.actor, self.lease, "Sandbox command · " + action.command[:500]
+                )
+                result = await sandbox.execute(action.command, files)
+                self.store.workspace(self.actor, self.lease, result.packed())
+                data.update(
+                    code=result.code, output=result.output, files=list(result.files)
+                )
+                self.store.record(
+                    self.actor,
+                    self.lease,
+                    f"Sandbox exit {result.code} · {len(result.files)} files\n{result.output[:1500]}",
+                )
+            self.store.record(self.actor, self.lease, f"Tool · {name}")
+            return data | {"notifications": self.inbox()}
+
+    async def handle(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        task = asyncio.current_task()
+        assert task
+        self.pending.add(task)
+        try:
+            request = json.loads(await asyncio.wait_for(reader.readline(), 3))
+            result: Row
+            if request["method"] == "tools/list":
+                result = {
+                    "tools": [
+                        dict(
+                            name=name,
+                            description=description,
+                            inputSchema=spec.model_json_schema(),
+                        )
+                        for name, (spec, description) in self.tools.items()
+                    ]
+                }
+            else:
+                try:
+                    params = request["params"]
+                    data = await self.call(params["name"], params.get("arguments", {}))
+                    result = {"content": [{"type": "text", "text": json.dumps(data)}]}
+                except ValidationError:
+                    result = {
+                        "isError": True,
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "Wrong arguments. Match the tool schema exactly. board_reply takes only integer parent and string text.",
+                            }
+                        ],
+                    }
+                except (KeyError, ValueError, TypeError, OSError, TimeoutError):
+                    result = {
+                        "isError": True,
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "Tool failed. Check the input, recipient, time and workspace limits.",
+                            }
+                        ],
+                    }
+            writer.write(json.dumps(result).encode() + b"\n")
+            await writer.drain()
+        finally:
+            writer.close()
+            self.pending.discard(task)
+
+    @asynccontextmanager
+    async def endpoint(self) -> AsyncGenerator[Row]:
+        with tempfile.TemporaryDirectory(prefix="as-", dir="/tmp") as directory:
+            path = Path(directory) / "bridge.sock"
+            server = await asyncio.start_unix_server(self.handle, path)
+            async with server:
+                try:
+                    yield {
+                        "command": sys.executable,
+                        "args": ["-I", "-m", "agent_swarm.bridge", str(path)],
+                    }
+                finally:
+                    for task in self.pending:
+                        task.cancel()
+                    await asyncio.gather(*self.pending, return_exceptions=True)

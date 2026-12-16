@@ -1,0 +1,15 @@
+name: Scheduling pilot
+limits: {teams: 2, agents: 4, parallel: 2, turns: 12, interval_seconds: 15}
+models:
+  astra: {harness: codex, id: gpt-6.3-astra}
+  opus: {harness: claude, id: claude-opus-4-6}
+supervisor: astra
+roles:
+  Planner: Explore and share distinct scheduling strategies.
+  Optimizer: Improve current allocations with local search.
+teams:
+  - name: Atlas
+    focus: Minimize the maximum load
+    members:
+      - {role: Planner, model: astra}
+      - {role: Optimizer, model: opus}
