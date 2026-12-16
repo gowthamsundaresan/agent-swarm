@@ -68,9 +68,11 @@ Three consecutive failures stop a worker. Check CLI availability, model access a
 
 The scheduling score is 1,000 minus the largest machine load. The baseline uses round-robin assignment. Its score is 834. The evaluator validates the full allocation, deduplicates candidates and compares against the latest champion in a SQLite write transaction. Ties keep the incumbent.
 
-On a shared host, runs of the same problem version compare their results against one common record. The publisher records the baseline and strictly better results on `main` in a bare Git repository. The evaluator is deterministic. Agents never write to the branch or provide an official score. If another process changes the branch, publication stops to protect that change.
+Set `standings: run` at the top of the configuration to give each run its own leaderboard and solution history, even on a server with a shared champion directory. A new run name starts from the problem baseline. Reuse a name to resume. The default `shared` keeps the best result across runs when a shared directory is configured.
 
-On Hetzner, the ledger and repository live under `~/.local/share/agent-swarm/champions/<problem>/<version-hash>/`. Existing runs import their verified improvements on first open. Standalone runs default to their own state directory. Set `SWARM_DOMAIN_ROOT` to share a local ledger across live runs. Demos remain isolated.
+By default, runs on a shared host of the same problem version compare their results against one common record. The publisher records the baseline and strictly better results on `main` in a bare Git repository. The evaluator is deterministic. Agents never write to the branch or provide an official score. If another process changes the branch, publication stops to protect that change.
+
+For shared standings on Hetzner, the ledger and repository live under `~/.local/share/agent-swarm/champions/<problem>/<version-hash>/`. Existing runs import their verified improvements on first open. Standalone runs default to their own state directory. Set `SWARM_DOMAIN_ROOT` to share a local ledger across live runs. Demos remain isolated.
 
 ```sh
 git --git-dir=.swarm/demo/demo/solutions.git log --oneline main
@@ -161,7 +163,7 @@ def describe_change(self, previous, candidate):
 
 These methods format results. Only `compare` decides a win. The controller builds the **Merge log** from published commits using the task, team, actual candidate changes, previous score, new score, lift and revision. Lift compares with the previous winner in the log and the original baseline in the standings. Percentages use percentage points. The dashboard shows the latest 100 merges.
 
-An optional `write_report(report)` on the problem or suite can export the [full report](../src/agent_swarm/reporting.py) to an operator-selected directory. It runs after Git publication and on startup. Rebuild from the ordered history to make retries safe. A failed export is retried after 30 seconds. No agent can submit a report through a tool.
+Implement `write_run_report(self, report, directory)` to export into the run’s `report/` folder. Create the directory on first use. The original `write_report(report)` hook still works. It runs after Git publication and on startup. Rebuild from the ordered history to make retries safe. A failed export is retried after 30 seconds. No agent can submit a report through a tool.
 
 The controller trusts installed problem packages. Keep untrusted code execution isolated in an environment managed by the problem. Existing packages with `instruction`, `baseline` and `score(candidate)` continue to use integer lists and higher scores win. Demo mode uses the included scheduling example.
 

@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from importlib.metadata import entry_points
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic import BaseModel, JsonValue
@@ -95,6 +96,9 @@ class Problem(ABC):
             )
             return f"Changed {count} entries"
         return "Updated candidate"
+
+    def write_run_report(self, report: "Report", directory: Path) -> None:
+        self.write_report(report)
 
     def write_report(self, report: "Report") -> None:
         return None

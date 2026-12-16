@@ -296,3 +296,28 @@ def test_metric_direction_and_units():
     assert p.label({"cost": 7.5}) == "7.50 USD"
     percent = Presentation(title="Coverage", description="Maximize coverage", unit="%")
     assert percent.lift(90, 91.25) == "+1.25 pp"
+
+
+def test_private_standings_and_reports_survive_resume(tmp_path, monkeypatch):
+    template = make(tmp_path / "template")
+    config = template.config.model_copy(update={"standings": "run"})
+    monkeypatch.setenv("SWARM_DOMAIN_ROOT", str(tmp_path / "shared"))
+    paths = []
+    monkeypatch.setattr(
+        template.problem, "write_run_report", lambda report, path: paths.append(path)
+    )
+
+    def open_run(name):
+        return Store(tmp_path / name / "state.sqlite", config, template.problem, False)
+
+    first = open_run("first")
+    play(first, first.claim(), 12)
+    publish(first)
+    second = open_run("second")
+    publish(second)
+    assert paths == [
+        tmp_path.resolve() / name / "report" for name in ("first", "second")
+    ]
+    assert first.domain != second.domain
+    assert not second.report.merges
+    assert open_run("first").snapshot()["score"]["one"] == 12

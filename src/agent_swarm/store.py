@@ -96,7 +96,9 @@ def event(
 
 def signature(config: Config, problem: Problem, demo: bool) -> str:
     absent = {k for k, v in config.limits.model_dump().items() if v is None}
-    data = config.model_dump_json(exclude={"limits": absent})
+    data = config.model_dump_json(
+        exclude={"limits": absent, "standings": config.standings == "shared"}
+    )
     return hashlib.sha256(f"{data}:{problem.version}:{demo}".encode()).hexdigest()
 
 
@@ -126,7 +128,7 @@ class Store:
             else None
         )
         self.domain = path.parent
-        if domain and not demo:
+        if domain and not demo and config.standings == "shared":
             version = hashlib.sha256(problem.version.encode()).hexdigest()[:16]
             self.domain = domain / config.problem / version
         self.domain.mkdir(parents=True, exist_ok=True)

@@ -56,6 +56,7 @@ class Limits(Strict):
 class Config(Strict):
     name: Text
     problem: Name = "scheduling"
+    standings: Literal["shared", "run"] = "shared"
     limits: Limits
     models: dict[Name, Model]
     roles: dict[Name, Text]

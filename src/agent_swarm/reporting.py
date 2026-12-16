@@ -164,7 +164,7 @@ def refresh(store: "Store") -> None:
             )
         report = build_report(store, history)
         store.report = report
-        store.problem.write_report(report)
+        store.problem.write_run_report(report, store.path.resolve().parent / "report")
         store.retry_report_at = 0
     except Exception as exc:
         if not store.retry_report_at:
