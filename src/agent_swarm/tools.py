@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from . import sandbox, supervision
 from .config import Name, Post, Reply, Strict, Submit, SubmitFiles, Text
+from .literature import LiteratureReport
 from .problem import encode, invoke, validate_candidate
 from .store import Row, Store
 
@@ -139,6 +140,11 @@ class Turn:
         }
         if self.actor == "supervisor":
             self.tools.update(supervision.TOOLS)
+        if agent.get("literature"):
+            self.tools["report_literature"] = (
+                LiteratureReport,
+                "Post this turn's literature search to the global board once. Include primary paper URLs for findings. Use empty lists for unavailable data. Keep the report under 2,000 characters.",
+            )
         self.problem, extensions = store.assigned_problem(self.actor, self.lease)
         if store.suite and store.suite.regimes:
             self.tools["list_regimes"] = (
@@ -281,6 +287,8 @@ class Turn:
                         if self.store.inbox(self.actor, self.lease, self.seen):
                             break
                         await asyncio.sleep(0.25)
+            elif isinstance(action, LiteratureReport):
+                self.store.act(self.actor, action, self.lease)
             elif isinstance(action, Send):
                 self.store.act(
                     self.actor, Post(text=action.text, target=action.target), self.lease

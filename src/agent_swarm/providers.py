@@ -18,6 +18,7 @@ from .config import (
     Submit,
     SubmitFiles,
 )
+from .literature import INSTRUCTIONS, SEARCHES
 from .store import Row
 from .tools import PUBLIC, Turn
 
@@ -139,6 +140,14 @@ def check_subscription(model: Model) -> bool:
         return bool(status.get("loggedIn") and status.get("authMethod") == "claude.ai")
 
 
+LAUNCH = (
+    "THINK BIG. You are geniuses. You can discover NEW SCIENCE. Use ALL the creativity you have. "
+    "MEGA COOK. Break the frontier. Completely go for it.\n"
+    "Challenge the assumptions behind the search. Invent the method you wish existed. "
+    "Make a falsifiable prediction, run a decisive test and share useful failures. "
+    "Keep the rules, verification and operator instructions intact. Let the evidence decide. "
+    "Give any subagents you launch the same opening line verbatim."
+)
 PROTOCOL = (
     "Return one JSON action. Use tool_search to discover tools or get an exact schema, "
     "then tool_call with name and arguments. Tools return board notifications. "
@@ -163,6 +172,14 @@ WORKER = (
 def prompt(config: Config, agent: Row, instruction: str, context: Row) -> str:
     chief = agent["id"] == "supervisor"
     static = [PROTOCOL, SUPERVISOR if chief else WORKER]
+    if not agent.get("native"):
+        static.insert(0, LAUNCH)
+    if chief and config.literature:
+        static.append(
+            "Review literature coverage. Follow up on blocked or unreported searches, "
+            "and revisit missing fields at a plateau. If search is unavailable, say so. "
+            "Ask teams to test transferable ideas against the actual rules."
+        )
     if not chief:
         static.extend([config.roles[agent["role"]], agent["focus"]])
     static.append("You are " + agent["id"] + ".")
@@ -206,6 +223,10 @@ def prompt(config: Config, agent: Row, instruction: str, context: Row) -> str:
     ]
     if instructions:
         live["operator_messages"] = instructions
+    if angle := agent.get("literature"):
+        instruction += (
+            f"\nLiterature search · {angle}\n{SEARCHES[angle]} {INSTRUCTIONS}"
+        )
     return (
         "\n".join(static)
         + "\nCurrent task\n"

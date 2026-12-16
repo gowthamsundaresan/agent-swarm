@@ -62,6 +62,7 @@ class Config(Strict):
     roles: dict[Name, Text]
     teams: list[Team] = Field(min_length=1)
     supervisor: Name | None = None
+    literature: bool = True
 
     def check_team(self, team: Team) -> None:
         if team.name.casefold() in {"global", "operator", "system", "supervisor"}:
