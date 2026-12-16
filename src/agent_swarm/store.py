@@ -13,6 +13,7 @@ from typing import Any
 from weakref import WeakValueDictionary
 
 from .config import Config, Manage, Member, Post, Quiet, Reply, Spawn, Submit, Team
+from .literature import LiteratureReport, assign_search
 from .problem import (
     Legacy,
     Problem,
@@ -52,6 +53,9 @@ CREATE TABLE IF NOT EXISTS decisions(
  reason TEXT, evidence TEXT, outcome TEXT, detail TEXT);
 CREATE TABLE IF NOT EXISTS evaluation_target(singleton INTEGER PRIMARY KEY, slots INTEGER);
 CREATE TABLE IF NOT EXISTS cache_usage(actor TEXT PRIMARY KEY, tokens INTEGER);
+CREATE TABLE IF NOT EXISTS literature(
+ task TEXT, direction TEXT, actor TEXT, lease INTEGER UNIQUE, outcome TEXT, seq INTEGER,
+ PRIMARY KEY(task,direction));
 CREATE TABLE IF NOT EXISTS trials(
  id INTEGER PRIMARY KEY, at REAL, actor TEXT, hypothesis TEXT, candidate TEXT UNIQUE,
  score INTEGER, previous INTEGER, promoted INTEGER, revision TEXT);
@@ -97,7 +101,11 @@ def event(
 def signature(config: Config, problem: Problem, demo: bool) -> str:
     absent = {k for k, v in config.limits.model_dump().items() if v is None}
     data = config.model_dump_json(
-        exclude={"limits": absent, "standings": config.standings == "shared"}
+        exclude={
+            "limits": absent,
+            "standings": config.standings == "shared",
+            **({"research": True} if config.research is None else {}),
+        }
     )
     return hashlib.sha256(f"{data}:{problem.version}:{demo}".encode()).hexdigest()
 
@@ -373,7 +381,14 @@ class Store:
     def act(
         self,
         actor: str,
-        action: Team | Manage | Post | Submit | Spawn | Reply | Quiet,
+        action: Team
+        | Manage
+        | Post
+        | Submit
+        | Spawn
+        | Reply
+        | Quiet
+        | LiteratureReport,
         lease: int | None = None,
     ) -> None:
         if isinstance(action, Submit):
@@ -393,6 +408,16 @@ class Store:
         with self.transaction() as db:
             self.check_lease(db, actor, lease)
             parent = None
+            outcome = None
+            if isinstance(action, LiteratureReport):
+                outcome = action.outcome
+                search = db.execute(
+                    "SELECT task,direction FROM literature WHERE actor=? AND lease=? AND seq IS NULL",
+                    (actor, lease),
+                ).fetchone()
+                if not search:
+                    raise ValueError("No outstanding literature assignment")
+                action = Post(text=action.message(*search))
             if isinstance(action, Quiet):
                 return
             if isinstance(action, Reply):
@@ -442,6 +467,11 @@ class Store:
                     if count >= 5:
                         raise ValueError("Message limit for this turn reached")
                 seq = event(db, actor, "message", action.text, target)
+                if outcome:
+                    db.execute(
+                        "UPDATE literature SET seq=?,outcome=? WHERE lease=?",
+                        (seq, outcome, lease),
+                    )
                 if parent:
                     db.execute(
                         "INSERT INTO replies VALUES(?,?,?)",
@@ -727,6 +757,7 @@ class Store:
                 or (limits.parallel != "unlimited" and active >= limits.parallel)
             ):
                 return None
+            solved = self.solved(db)
             available = db.execute(
                 """SELECT a.*, t.focus,s.native,s.identity,s.seen FROM agents a JOIN sessions s ON a.id=s.actor LEFT JOIN teams t ON a.team=t.name
                 WHERE (state='active' OR team IS NULL) AND lease IS NULL AND due<=? AND failures<3
@@ -735,7 +766,7 @@ class Store:
                     AND seq>(SELECT coalesce(max(seq),0) FROM events WHERE kind='promoted')
                 ))))
                 ORDER BY due, a.rowid""",
-                (time.time(), self.solved(db)),
+                (time.time(), solved),
             ).fetchall()
             lease = run["turns"] + 1
             task = None
@@ -776,7 +807,27 @@ class Store:
                 "started",
                 f"Started turn {lease}" + (f" · {task}" if task else ""),
             )
-            return dict(agent) | {"lease": lease}
+            claimed = dict(agent) | {"lease": lease}
+            if (
+                self.config.research
+                and not self.demo
+                and not solved
+                and self.config.models[agent["model"]].harness == "codex"
+                and (task or not self.suite)
+            ):
+                problem = task or self.config.problem
+                direction = assign_search(
+                    db, problem, agent["id"], lease, self.config.research.directions
+                )
+                if direction:
+                    claimed["literature"] = direction
+                    event(
+                        db,
+                        agent["id"],
+                        "literature",
+                        f"Literature assignment · {problem} · {direction[:120]}",
+                    )
+            return claimed
 
     def finish(self, actor: str, lease: int, error: str = "", seen: int = 0) -> None:
         with self.transaction() as db:
@@ -830,6 +881,14 @@ class Store:
                             c.model_dump() for c in regimes.constraints[task]
                         ]
             if actor == "supervisor":
+                if self.config.research:
+                    extra["literature"] = rows(
+                        db,
+                        """SELECT task,direction,actor,seq,coalesce(outcome,
+                        CASE WHEN EXISTS(SELECT 1 FROM agents WHERE agents.lease=l.lease)
+                        THEN 'assigned' ELSE 'unreported' END) AS status
+                        FROM literature l ORDER BY lease DESC LIMIT 12""",
+                    )
                 extra["review_events"] = rows(
                     db,
                     "SELECT seq,text FROM events WHERE kind='review' AND seq>coalesce((SELECT seq FROM events WHERE actor='supervisor' AND kind='started' ORDER BY seq DESC LIMIT 1 OFFSET 1),0) ORDER BY seq DESC LIMIT 10",
