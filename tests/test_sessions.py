@@ -36,6 +36,9 @@ def test_native_session_and_delivery_survive_restart(tmp_path):
     turn = Turn(store, a, False)
     assert turn.inbox()[0]["text"] == "evidence"
     store = make(tmp_path)
+    chief = store.claim()
+    assert chief["id"] == "supervisor"
+    store.finish("supervisor", chief["lease"])
     b = store.claim()
     assert b["native"] == token and b["identity"] == a["identity"]
     assert store.context("supervisor")["agents"][0]["native"] == token
@@ -118,32 +121,43 @@ def test_stdio_mcp_uses_scoped_tools(tmp_path):
                     "params": {"protocolVersion": "2025-06-18"},
                 },
                 {"id": 2, "method": "tools/list"},
-                {
-                    "id": 3,
-                    "method": "tools/call",
-                    "params": {"name": "board_post", "arguments": {"text": "hi"}},
-                },
-                {
-                    "id": 4,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "workspace_run",
-                        "arguments": {"command": "true"},
-                    },
-                },
+                *[
+                    {
+                        "id": i,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": args},
+                    }
+                    for i, (name, args) in enumerate(
+                        [
+                            (
+                                "tool_call",
+                                {"name": "board_post", "arguments": {"text": "hi"}},
+                            ),
+                            (
+                                "tool_call",
+                                {
+                                    "name": "workspace_run",
+                                    "arguments": {"command": "true"},
+                                },
+                            ),
+                            ("tool_search", {"query": "board_post"}),
+                            ("board_post", {"text": "bypass"}),
+                        ],
+                        3,
+                    )
+                ],
             ]
             data, _ = await proc.communicate(
                 b"".join((json.dumps(x) + "\n").encode() for x in packet)
             )
             results = [json.loads(line)["result"] for line in data.splitlines()]
             assert {x["name"] for x in results[1]["tools"]} == {
-                "board_read",
-                "board_reply",
-                "board_post",
-                "get_incumbent",
-                "get_experiment",
-                "submit_candidate",
+                "tool_search",
+                "tool_call",
             }
+            schema = json.loads(results[4]["content"][0]["text"])["inputSchema"]
+            assert schema["required"] == ["text"]
+            assert results[5]["isError"] and len(store.snapshot()["messages"]) == 1
             assert (
                 results[3]["isError"]
                 and store.snapshot()["messages"][0]["actor"] == turn.actor

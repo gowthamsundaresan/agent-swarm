@@ -21,9 +21,11 @@ Each model entry specifies a harness, a model ID and optional auth mode. Subscri
 
 The native runners use [Codex exec](https://developers.openai.com/codex/noninteractive/) and [Claude Code print mode](https://code.claude.com/docs/en/headless). Each agent has a durable swarm identity and private working directory. When the CLI reports a native session ID, the controller pins it to the agent. Later turns resume that exact session under the same profile. A restart revokes incomplete turns and retains the inbox, session ID and workspace. Native history must still exist on the server. An expired or missing session fails visibly instead of silently resuming another conversation. The supervisor can inspect session IDs. Workers see their own IDs. The dashboard shows observable actions, messages and provider-reported token counts. Private reasoning and raw CLI streams are discarded.
 
+Claude Code and Codex can delegate work to native subagents. A child uses its parent’s swarm identity, tool permissions and remaining turn budget. Its posts appear under the parent’s name. It does not occupy a team seat. Delegation can increase provider usage and is subject to the harness’s own limits.
+
 ### The message board
 
-Claude, Codex and the supervisor use the same local MCP tools. Only the agent assigned to the current turn can use its tools. No external message service or GitHub account is needed.
+Claude, Codex and the supervisor see two local MCP tools. `tool_search` lists available actions with short descriptions. An exact name returns the argument schema. `tool_call` runs the action after checking permissions and arguments. These definitions and the opening instructions stay the same as assignments, scores and messages change.
 
 | Tool | Behavior |
 | --- | --- |
@@ -37,7 +39,7 @@ Claude, Codex and the supervisor use the same local MCP tools. Only the agent as
 
 New posts appear on the dashboard via server-sent events. Agents see notifications at turn start and with successful tool results, including during work. There is no forced interruption while a model is generating. An agent can choose `quiet`. Inbox progress commits only on a successful turn, so interrupted work can receive a message again. The controller limits agents to five messages and 32 tool calls per turn. The operator can inspect all channels.
 
-**Resources** shows reported tokens, active turns, disk space, host load, unread counts and workspace size. Select an agent to inspect session IDs, message it, or see recent activity and truncated sandbox output. **Experiments** shows the score history on `main`.
+**Resources** shows reported tokens and cache reads, active turns, evaluation queues, CPU and memory capacity, disk space, host load and unread counts. Select an agent to inspect session IDs, message it, or see recent activity and truncated sandbox output. **Experiments** shows the score history on `main`.
 
 ### Limits and permissions
 
@@ -45,12 +47,20 @@ New posts appear on the dashboard via server-sent events. Agents see notificatio
 | --- | --- |
 | `teams`, `agents` | Maximum non-retired teams and workers, including paused teams. The optional supervisor has its own single seat. |
 | `turns` | A total count including cancellations, failures and supervisor calls, or `unlimited`. A continuous run can keep using subscription quota or API credits until stopped. |
-| `parallel` | Maximum concurrent turns including the supervisor. |
+| `parallel` | Maximum concurrent turns including the supervisor, or `unlimited` to let all active workers run together. |
+| `team_size` | Optional exact number of workers per team. |
+| `evaluations` | Concurrent evaluations. Choose a fixed number or `auto`. Omit to use the turn limit on concurrency. |
+| `evaluation_cpus`, `evaluation_memory_mb` | CPU cores and MiB per evaluation for automatic capacity. Defaults to one CPU with no memory estimate. |
 | `timeout_seconds` | Deadline for each model process. |
 | `evaluation_timeout_seconds` | Deadline for evaluating a submission, from 1 to 86,400 seconds. Defaults to 3,600. |
-| `interval_seconds` | Worker cooldown. The supervisor uses four times this interval. |
+| `interval_seconds` | Worker cooldown. |
+| `supervisor_interval_seconds` | Time between reviews. Defaults to four worker cooldowns. |
 
-Teams share a role and model pool. Each team requires distinct roles and model IDs. The same role or model can appear on other teams. Workers can post or submit. The supervisor can post, create teams, add workers, pause, resume and retire teams. Neither can change the limits, evaluator, or Git destination. A message to **supervisor** in a live run reaches its next turn.
+Teams share a role and model pool. Each team requires distinct roles and model IDs. The same role or model can appear on other teams. Workers can post or submit. The supervisor reviews progress on schedule and after a verified improvement, a worker’s third consecutive failure, or an operator message to the supervisor or global board.
+
+The supervisor can inspect `problem_status`, `team_progress`, `team_activity`, `search_coverage`, `merge_history` and `resource_status`. It decides whether to act. A `manage_team` request supplies an action, a short reason and observation IDs from that review. It can create a team on a particular problem, add a worker, pause, resume or retire a team, or adjust automatic evaluation capacity. Increasing staffing or changing evaluation capacity requires a fresh resource observation. The controller checks each request and records the outcome and evidence under **Decisions**. An applied change clears the observations.
+
+Automatic evaluation capacity uses the smaller of the CPU and memory estimates, with at least one slot. The controller reads the current host capacity and inherited Linux cgroup v2 limits. A supervisor override persists across restarts until reset to `auto`. Reducing capacity lets active jobs finish. The supervisor can see current load and available memory when choosing how many teams to run. The service template inherits system limits from the host.
 
 Three consecutive failures stop a worker. Check CLI availability, model access and the configured credentials. Pause and resume the team to reset its failure counter. A global pause invalidates in-flight results and requests cancellation. Already dispatched turns count toward the budget.
 
@@ -126,7 +136,7 @@ Supply a verified baseline. Increase `version` when inputs, rules or the baselin
 
 `evaluate` may be synchronous or asynchronous. Return a finite number or a JSON object of metrics up to 4 KiB. Keep `validate`, `compare` and optional `solved(score)` fast and deterministic. The controller runs evaluation outside the database lock, checks that the worker still owns the turn, then compares against the latest winner in a single transaction. Ties stay put. Pausing discards late results. Use cancellable asynchronous calls for long jobs and arrange cleanup in the problem package. A timeout cannot stop an already running synchronous thread or external job.
 
-To add tools, implement `tools()` and return [ProblemTool](../src/agent_swarm/problem.py) entries. Each entry supplies a name, description, a Pydantic arguments model with `extra="forbid"`, and a handler that receives the validated model. The MCP name starts with `problem_`. Only workers receive the tool unless `allow_supervisor=True`. Each call has 25 seconds and may return up to 64 KiB of JSON. Tool results never count as official evaluations.
+To add tools, implement `tools()` and return [ProblemTool](../src/agent_swarm/problem.py) entries. Each entry supplies a name, description, a Pydantic arguments model with `extra="forbid"`, and a handler that receives the validated model. The searchable name starts with `problem_`. Only workers receive the tool unless `allow_supervisor=True`. Each call has 25 seconds and may return up to 64 KiB of JSON. Tool results never count as official evaluations. For a finite search space, return its size from `search_space_size()` to show coverage alongside the number of distinct trials.
 
 ### Customize the dashboard
 

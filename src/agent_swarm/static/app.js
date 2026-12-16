@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id)
 const paths = {
+	Decisions: 'M4 5h16M4 12h7M4 19h6m4-3 2 2 5-6',
 	Resources: 'M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1',
 	Overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
 	Teams:
@@ -28,7 +29,7 @@ const time = (t) => new Date(t * 1000).toTimeString().slice(0, 8)
 const colors = ['#b6fa73', '#ae9bfc', '#68ccf9', '#ffc078', '#ff96c1', '#6fe4d1']
 const dot = (active) => `<i class="dot ${active ? 'on' : ''}"></i>`
 const empty = (label) => `<p class="pad muted">${label}</p>`
-const pages = ['Overview', 'Teams', 'Experiments', 'Activity', 'Board', 'Resources']
+const pages = ['Overview', 'Teams', 'Experiments', 'Activity', 'Board', 'Decisions', 'Resources']
 let s,
 	page = 'Overview',
 	detail = '',
@@ -216,13 +217,26 @@ function overview() {
  <section class="panel feed"><div class="panelHead"><h2>Live activity</h2><button class="plain" data-page="Activity">View all ${icon('Arrow', 15)}</button></div><div class="list" id="recent">${events(s.events.filter((e) => !['finished', 'step'].includes(e.kind)).slice(0, 25))}</div></section></div>`
 	)
 }
+function decisions() {
+	const records = s.decisions || []
+	return `<section class="panel table decisions"><div class="panelHead"><h2>Orchestrator decisions</h2><small>Latest 100</small></div>${records.length
+		? `<table><thead><tr><th>Time</th><th>Action</th><th>Target</th><th>Reason and observations</th><th>Outcome</th></tr></thead><tbody>${records.map((d) =>
+			`<tr><td class="muted">${new Date(d.at * 1000).toLocaleString()}</td><td>${esc(d.action)}</td><td>${esc([d.team, d.problem].filter(Boolean).join(' · ') || 'Evaluations')}</td><td>
+			<details data-id="decision-${d.id}"><summary>${esc(d.reason)}</summary><p class="muted">${esc(d.detail)}</p><pre class="mono">${esc(JSON.stringify(d.evidence, null, 2))}</pre></details>
+			</td><td class="${d.outcome === 'applied' ? 'green' : 'red'}">${esc(d.outcome)}</td></tr>`).join('')}</tbody></table>`
+		: empty('No management actions yet. Reviews can finish without a change.')}</section>`
+}
 function resources() {
 	const h = s.host
 	return `<div class="cards">${[
 		['Execution', h.sandbox ? 'Docker' : 'Board only'],
-		['Running', h.tasks + ' / ' + s.config.limits.parallel],
-		['Host load', h.load + ' / ' + h.cpus],
-		['Disk free', (h.disk_free / 1073741824).toFixed(1) + ' GB']
+		['Running turns', h.tasks + (s.config.limits.parallel === 'unlimited' ? '' : ' / ' + s.config.limits.parallel)],
+		['Load · 1 minute', h.load],
+		['Disk free', (h.disk_free_bytes / 1073741824).toFixed(1) + ' GiB'],
+		['CPUs · available / host', h.effective_cpus + ' / ' + h.host_cpus],
+		['Memory available', h.available_memory_bytes == null ? 'Unknown' : (h.available_memory_bytes / 1073741824).toFixed(1) + ' GiB'],
+		['Evaluations · active / limit', s.evaluations.active + ' / ' + s.evaluations.limit],
+		['Evaluations queued', s.evaluations.queued]
 	]
 		.map(
 			([name, value]) =>
@@ -230,9 +244,9 @@ function resources() {
 		)
 		.join('')}</div>
  <section class="panel table"><div class="panelHead"><h2>Session usage</h2><small>Reported tokens</small></div>
- <table><thead><tr><th>Agent</th><th>Model and account</th><th>Turns</th><th>Input</th><th>Output</th><th>Unread</th><th>Workspace</th></tr></thead><tbody>
- ${s.agents.map((a) => `<tr><td><button class="plain" data-agent="${a.id}">${a.id}</button></td><td>${modelLabel(s.config.models[a.model])}</td><td>${a.turns}</td><td>${a.input_tokens.toLocaleString()}</td><td>${a.output_tokens.toLocaleString()}</td><td>${a.unread}</td><td>${Math.ceil((a.workspace_bytes - 2) / 1024)} KB</td></tr>`).join('')}
- </tbody></table><p class="pad muted">Includes reported usage since session tracking began. Token counts are provider-specific and exclude unreported usage.</p></section>`
+ <table><thead><tr><th>Agent</th><th>Model and account</th><th>Turns</th><th>Input</th><th>Cache reads</th><th>Output</th><th>Unread</th><th>Workspace</th></tr></thead><tbody>
+ ${s.agents.map((a) => `<tr><td><button class="plain" data-agent="${a.id}">${a.id}</button></td><td>${modelLabel(s.config.models[a.model])}</td><td>${a.turns}</td><td>${a.input_tokens.toLocaleString()}</td><td>${a.cached_tokens.toLocaleString()}</td><td>${a.output_tokens.toLocaleString()}</td><td>${a.unread}</td><td>${Math.ceil((a.workspace_bytes - 2) / 1024)} KB</td></tr>`).join('')}
+ </tbody></table><p class="pad muted">Cache reads are provider-reported input tokens. Zero may mean unreported. Token counts are provider-specific and exclude unreported usage.</p></section>`
 }
 function progression() {
 	const points = [...s.progression].reverse()
@@ -294,7 +308,7 @@ function render() {
 		? icon('Play', 15) + 'Resume'
 		: icon('Pause', 15) + 'Pause swarm'
 	$('new').disabled =
-		teams().length >= s.config.limits.teams || agents().length >= s.config.limits.agents
+		teams().length >= s.config.limits.teams || agents().length + (s.config.limits.team_size || 1) > s.config.limits.agents
 	document
 		.querySelectorAll('aside button')
 		.forEach((b) => b.classList.toggle('active', b.dataset.page === page))
@@ -311,7 +325,9 @@ function render() {
 			recipient.innerHTML = options(targets, recipient.value)
 	} else if (!['chart', 'range', 'filter'].includes(document.activeElement.id)) {
 		$('view').innerHTML =
-			page === 'Resources'
+			page === 'Decisions'
+				? decisions()
+				: page === 'Resources'
 				? resources()
 				: page === 'Overview'
 					? overview()
@@ -343,7 +359,7 @@ function spare(team) {
 	return {
 		roles,
 		models,
-		can: roles.length && models.length && agents().length < s.config.limits.agents
+		can: !s.config.limits.team_size && roles.length && models.length && agents().length < s.config.limits.agents
 	}
 }
 $('extend').onsubmit = async (e) => {
@@ -375,11 +391,11 @@ function addMember() {
 	const i = $('members').children.length
 	const roles = Object.keys(s.config.roles),
 		models = Object.keys(s.config.models)
-	const max = Math.min(roles.length, models.length, s.config.limits.agents - agents().length)
+	const max = Math.min(roles.length, models.length, s.config.limits.agents - agents().length, s.config.limits.team_size || Infinity)
 	if (i >= max) return
 	$('members').insertAdjacentHTML(
 		'beforeend',
-		`<div class="member"><select aria-label="Role">${options(roles, roles[i])}</select><select aria-label="Model">${models.map((m, k) => `<option value="${m}" ${k === i ? 'selected' : ''}>${modelLabel(s.config.models[m])}</option>`).join('')}</select><button class="remove" aria-label="Remove member" type="button">−</button></div>`
+		`<div class="member"><select aria-label="Role">${options(roles, roles[i])}</select><select aria-label="Model">${models.map((m, k) => `<option value="${m}" ${k === i ? 'selected' : ''}>${modelLabel(s.config.models[m])}</option>`).join('')}</select><button class="remove" ${s.config.limits.team_size ? 'disabled' : ''} aria-label="Remove member" type="button">−</button></div>`
 	)
 	$('add').disabled = i + 1 >= max
 }
@@ -388,8 +404,7 @@ $('new').onclick = () => {
 	$('create').reset()
 	$('members').innerHTML = ''
 	$('validation').textContent = ''
-	addMember()
-	addMember()
+	for (let i = 0; i < (s.config.limits.team_size || 2); i++) addMember()
 	$('form').showModal()
 }
 $('create').onsubmit = async (e) => {
@@ -506,3 +521,8 @@ stream.onerror = () => {
 setInterval(() => {
 	if (s && online && page === 'Overview' && document.visibilityState === 'visible') render()
 }, 2000)
+
+setInterval(() => {
+	if (s && online && page === 'Resources' && document.visibilityState === 'visible')
+		refresh().catch(() => { online = false; live() })
+}, 5000)

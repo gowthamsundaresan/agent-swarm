@@ -30,6 +30,7 @@ from .problem import (
 )
 from .problem import adapt as adapt_problem
 from .reporting import Report
+from .resources import EvaluationPool
 from .suite import Suite
 
 Row = dict[str, Any]
@@ -46,9 +47,16 @@ CREATE TABLE IF NOT EXISTS sessions(actor TEXT PRIMARY KEY,identity TEXT UNIQUE,
  seen INTEGER DEFAULT 0,files TEXT DEFAULT '{}', input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS events_kind ON events(kind, seq);
 CREATE INDEX IF NOT EXISTS events_time ON events(at);
+CREATE INDEX IF NOT EXISTS events_actor ON events(actor,kind,seq);
+CREATE TABLE IF NOT EXISTS decisions(
+ id INTEGER PRIMARY KEY, at REAL, lease INTEGER, action TEXT, team TEXT, problem TEXT,
+ reason TEXT, evidence TEXT, outcome TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS evaluation_target(singleton INTEGER PRIMARY KEY, slots INTEGER);
+CREATE TABLE IF NOT EXISTS cache_usage(actor TEXT PRIMARY KEY, tokens INTEGER);
 CREATE TABLE IF NOT EXISTS trials(
  id INTEGER PRIMARY KEY, at REAL, actor TEXT, hypothesis TEXT, candidate TEXT UNIQUE,
  score INTEGER, previous INTEGER, promoted INTEGER, revision TEXT);
+CREATE INDEX IF NOT EXISTS trials_actor ON trials(actor);
 """
 
 
@@ -89,12 +97,9 @@ def event(
 
 
 def signature(config: Config, problem: Problem, demo: bool) -> str:
-    # Preserve signatures of older runs when no evaluation deadline is specified.
-    data = config.model_dump_json(
-        exclude={"limits": {"evaluation_timeout_seconds"}}
-        if config.limits.evaluation_timeout_seconds is None
-        else None
-    )
+    # New optional limits must not change existing state signatures.
+    absent = {k for k, v in config.limits.model_dump().items() if v is None}
+    data = config.model_dump_json(exclude={"limits": absent})
     return hashlib.sha256(f"{data}:{problem.version}:{demo}".encode()).hexdigest()
 
 
@@ -115,6 +120,7 @@ class Store:
         self.instruction = problem.describe()
         self.extensions = registered_tools(problem)
         self._active: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self.pool = EvaluationPool(config.limits)
         self.run_id = str(path.resolve())
         domain = domain_root or (
             Path(os.environ["SWARM_DOMAIN_ROOT"])
@@ -133,6 +139,11 @@ class Store:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     db.execute(stmt)
+            target = db.execute(
+                "SELECT slots FROM evaluation_target WHERE singleton=1"
+            ).fetchone()
+            if target:
+                self.pool.resize(target[0])
             if self.suite:
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS domain.leaders(task TEXT PRIMARY KEY, actor TEXT, source TEXT)"
@@ -225,9 +236,16 @@ class Store:
                 )
                 event(db, actor, "session", "Native session connected")
 
-    def usage(self, actor: str, lease: int, incoming: int, outgoing: int) -> None:
+    def usage(
+        self, actor: str, lease: int, incoming: int, outgoing: int, cached: int = 0
+    ) -> None:
         with self.transaction() as db:
             self.check_lease(db, actor, lease)
+            if cached > 0:
+                db.execute(
+                    "INSERT INTO cache_usage VALUES(?,?) ON CONFLICT(actor) DO UPDATE SET tokens=tokens+excluded.tokens",
+                    (actor, cached),
+                )
             db.execute(
                 "UPDATE sessions SET input_tokens=input_tokens+?,output_tokens=output_tokens+? WHERE actor=?",
                 (incoming, outgoing, actor),
@@ -443,31 +461,40 @@ class Store:
                         db.execute(
                             "INSERT INTO public_topics VALUES(?,?)", (seq, topic)
                         )
-                if actor == "operator" and target == "supervisor":
-                    db.execute(
-                        "UPDATE agents SET due=0 WHERE id='supervisor' AND lease IS NULL"
-                    )
-            elif actor not in ("operator", "supervisor"):
-                raise ValueError("Workers cannot manage teams")
-            elif isinstance(action, Spawn):
-                self.extend(db, action)
-            elif isinstance(action, Team):
-                self.add(action, actor, db)
+                if actor == "operator" and target in ("supervisor", "global"):
+                    self.wake(db, "Operator message")
+            elif actor != "operator":
+                raise ValueError("Management requires the supervisor tool")
             else:
-                state = {"pause": "paused", "resume": "active", "retire": "retired"}[
-                    action.kind
-                ]
-                changed = db.execute(
-                    "UPDATE teams SET state=? WHERE name=? AND state!='retired' AND state!=?",
-                    (state, action.team, state),
-                ).rowcount
-                if not changed:
-                    raise ValueError("Unknown, retired or unchanged team")
-                db.execute(
-                    "UPDATE agents SET lease=NULL,failures=0,due=? WHERE team=? COLLATE NOCASE",
-                    (time.time(), action.team),
-                )
-                event(db, actor, state, f"{action.team} is {state}", action.team)
+                self.manage(db, actor, action)
+
+    def wake(self, db: sqlite3.Connection, reason: str) -> None:
+        if self.config.supervisor:
+            db.execute("UPDATE agents SET due=0 WHERE id='supervisor'")
+            event(db, "system", "review", reason, "supervisor")
+
+    def manage(
+        self, db: sqlite3.Connection, actor: str, action: Team | Spawn | Manage
+    ) -> None:
+        if isinstance(action, Spawn):
+            self.extend(db, action)
+        elif isinstance(action, Team):
+            self.add(action, actor, db)
+        else:
+            state = {"pause": "paused", "resume": "active", "retire": "retired"}[
+                action.kind
+            ]
+            changed = db.execute(
+                "UPDATE teams SET state=? WHERE name=? AND state!='retired' AND state!=?",
+                (state, action.team, state),
+            ).rowcount
+            if not changed:
+                raise ValueError("Unknown, retired or unchanged team")
+            db.execute(
+                "UPDATE agents SET lease=NULL,failures=0,due=? WHERE team=? COLLATE NOCASE",
+                (time.time(), action.team),
+            )
+            event(db, actor, state, f"{action.team} is {state}", action.team)
 
     def enqueue(self, db: sqlite3.Connection, trial: int | None) -> None:
         db.execute(
@@ -534,17 +561,18 @@ class Store:
             if data is None:
                 return
             assert lease is not None
-            self.record(actor, lease, "Evaluating submission")
-            deadline = asyncio.timeout(
-                self.config.limits.evaluation_timeout_seconds or 3600
-            )
-            async with deadline:
-                score = checked_score(
-                    await invoke(self.problem.evaluate, json.loads(data))
+            async with self.pool.slot(lease):
+                self.record(actor, lease, "Evaluating submission")
+                deadline = asyncio.timeout(
+                    self.config.limits.evaluation_timeout_seconds or 3600
                 )
-            if deadline.expired():
-                raise TimeoutError("Evaluation deadline exceeded")
-            self._commit_trial(actor, lease, action, data, score)
+                async with deadline:
+                    score = checked_score(
+                        await invoke(self.problem.evaluate, json.loads(data))
+                    )
+                if deadline.expired():
+                    raise TimeoutError("Evaluation deadline exceeded")
+                self._commit_trial(actor, lease, action, data, score)
 
     def _commit_trial(
         self, actor: str, lease: int | None, action: Submit, data: str, score: Score
@@ -605,6 +633,8 @@ class Store:
                 )
             elif promoted:
                 self.enqueue(db, result.lastrowid)
+            if promoted:
+                self.wake(db, f"Improvement by {actor}")
             event(
                 db,
                 actor,
@@ -642,16 +672,16 @@ class Store:
             if (
                 run["paused"]
                 or (limits.turns != "unlimited" and run["turns"] >= limits.turns)
-                or active >= limits.parallel
+                or (limits.parallel != "unlimited" and active >= limits.parallel)
             ):
                 return None
             available = db.execute(
                 """SELECT a.*, t.focus,s.native,s.identity,s.seen FROM agents a JOIN sessions s ON a.id=s.actor LEFT JOIN teams t ON a.team=t.name
                 WHERE (state='active' OR team IS NULL) AND lease IS NULL AND due<=? AND failures<3
-                AND (?=0 OR (a.id='supervisor' AND NOT EXISTS (
+                AND (?=0 OR (a.id='supervisor' AND (due=0 OR NOT EXISTS (
                     SELECT 1 FROM events WHERE actor='supervisor' AND kind='finished'
                     AND seq>(SELECT coalesce(max(seq),0) FROM events WHERE kind='promoted')
-                )))
+                ))))
                 ORDER BY due, a.rowid""",
                 (time.time(), self.solved(db)),
             ).fetchall()
@@ -679,6 +709,10 @@ class Store:
                     break
             else:
                 return None
+            if agent["id"] == "supervisor":
+                db.execute(
+                    "UPDATE agents SET due=? WHERE id='supervisor'", (time.time(),)
+                )
             db.execute("UPDATE run SET turns=?", (lease,))
             db.execute(
                 "UPDATE agents SET lease=?,turns=turns+1 WHERE id=?",
@@ -694,14 +728,23 @@ class Store:
 
     def finish(self, actor: str, lease: int, error: str = "", seen: int = 0) -> None:
         with self.transaction() as db:
-            delay = self.config.limits.interval_seconds * (
-                4 if actor == "supervisor" else 1
-            )
+            delay = self.config.limits.interval_seconds
+            if actor == "supervisor":
+                delay = self.config.limits.supervisor_interval_seconds or 4 * delay
             if db.execute(
-                """UPDATE agents SET lease=NULL,due=?,failures=CASE WHEN ? THEN failures+1 ELSE 0 END
+                """UPDATE agents SET lease=NULL,due=CASE WHEN id='supervisor' AND due=0 THEN 0 ELSE ? END,failures=CASE WHEN ? THEN failures+1 ELSE 0 END
                 WHERE id=? AND lease=?""",
                 (time.time() + delay, bool(error), actor, lease),
             ).rowcount:
+                if (
+                    error
+                    and actor != "supervisor"
+                    and db.execute(
+                        "SELECT failures FROM agents WHERE id=?", (actor,)
+                    ).fetchone()[0]
+                    == 3
+                ):
+                    self.wake(db, f"Three consecutive failures for {actor}")
                 if not error:
                     db.execute(
                         "UPDATE sessions SET seen=max(seen,?) WHERE actor=?",
@@ -722,6 +765,11 @@ class Store:
             if self.suite:
                 extra = dict(
                     assignment=task, problems=self.suite.board(db, score, self.run_id)
+                )
+            if actor == "supervisor":
+                extra["review_events"] = rows(
+                    db,
+                    "SELECT seq,text FROM events WHERE kind='review' AND seq>coalesce((SELECT seq FROM events WHERE actor='supervisor' AND kind='started' ORDER BY seq DESC LIMIT 1 OFFSET 1),0) ORDER BY seq DESC LIMIT 10",
                 )
             if task:
                 assert isinstance(score, dict)
@@ -770,7 +818,7 @@ class Store:
                 ),
                 operator_messages=rows(
                     db,
-                    """SELECT text,target FROM events WHERE actor='operator' AND kind='message'
+                    """SELECT seq,text,target FROM events WHERE actor='operator' AND kind='message'
                   AND target IN ('global',?,?) ORDER BY seq DESC LIMIT 5""",
                     actor,
                     actor.split("/")[0],
@@ -799,6 +847,11 @@ class Store:
                     problems=self.suite.board(db, self.best(db)[0], self.run_id),
                     assignments=dict(db.execute("SELECT team,task FROM assignments")),
                 )
+            decisions = rows(db, "SELECT * FROM decisions ORDER BY id DESC LIMIT 100")
+            for decision in decisions:
+                decision["evidence"] = json.loads(decision["evidence"])
+            extra["decisions"] = decisions
+            extra["evaluations"] = self.pool.status()
             report = self.report
             if report:
                 extra["report"] = report.model_copy(
@@ -826,7 +879,7 @@ class Store:
                 teams=rows(db, "SELECT * FROM teams"),
                 agents=rows(
                     db,
-                    """SELECT a.*,s.identity,s.native,s.seen,s.input_tokens,s.output_tokens,length(s.files) AS workspace_bytes,
+                    """SELECT a.*,s.identity,s.native,s.seen,s.input_tokens,s.output_tokens,coalesce((SELECT tokens FROM cache_usage WHERE actor=a.id),0) AS cached_tokens,length(s.files) AS workspace_bytes,
                 (SELECT count(*) FROM events e WHERE kind='message' AND e.seq>s.seen AND e.actor!=a.id AND e.target IN ('global',a.team,a.id)) AS unread
                 FROM agents a JOIN sessions s ON a.id=s.actor ORDER BY a.rowid""",
                 ),

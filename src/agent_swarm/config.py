@@ -41,10 +41,15 @@ class Team(Strict):
 
 
 class Limits(Strict):
-    teams: int = Field(ge=1, le=50)
-    agents: int = Field(ge=1, le=100)
+    teams: int = Field(ge=1)
+    agents: int = Field(ge=1)
     turns: Annotated[int, Field(ge=1, le=100000)] | Literal["unlimited"]
-    parallel: int = Field(default=2, ge=1, le=20)
+    parallel: Annotated[int, Field(ge=1)] | Literal["unlimited"] = 2
+    evaluations: Annotated[int, Field(ge=1)] | Literal["auto"] | None = None
+    evaluation_cpus: int | None = Field(default=None, ge=1)
+    evaluation_memory_mb: int | None = Field(default=None, ge=1)
+    supervisor_interval_seconds: int | None = Field(default=None, ge=1, le=86400)
+    team_size: int | None = Field(default=None, ge=1)
     timeout_seconds: int = Field(default=120, ge=5, le=1800)
     evaluation_timeout_seconds: int | None = Field(default=None, ge=1, le=86400)
     interval_seconds: int = Field(default=10, ge=1, le=3600)
@@ -62,6 +67,8 @@ class Config(Strict):
     def check_team(self, team: Team) -> None:
         if team.name.casefold() in {"global", "operator", "system", "supervisor"}:
             raise ValueError("Reserved team name")
+        if self.limits.team_size and len(team.members) != self.limits.team_size:
+            raise ValueError(f"Team requires exactly {self.limits.team_size} workers")
         roles: set[str] = set()
         models: set[str] = set()
         for member in team.members:
@@ -120,6 +127,7 @@ class SubmitFiles(Strict):
 class Create(Strict):
     kind: Literal["create"]
     team: Team
+    problem: Name | None = None
 
 
 class Manage(Strict):

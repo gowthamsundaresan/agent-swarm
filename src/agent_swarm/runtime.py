@@ -5,7 +5,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from . import providers, sandbox
-from .config import Create, Quiet, Submit, SubmitFiles
+from .config import Quiet, Submit, SubmitFiles
 from .problem import Legacy
 from .publish import publish
 from .store import Row, Store, event, rows
@@ -65,9 +65,7 @@ class Runtime:
             if isinstance(action, Submit):
                 await store.submit(actor, lease, action)
             else:
-                store.act(
-                    actor, action.team if isinstance(action, Create) else action, lease
-                )
+                store.act(actor, action, lease)
         except Exception as exc:
             # Do not publish validation inputs, CLI stderr or authentication diagnostics.
             error = f"{type(exc).__name__} · turn failed"
@@ -106,7 +104,10 @@ class Runtime:
                 blocked = True
             while (
                 not blocked
-                and len(self.tasks) < self.store.config.limits.parallel
+                and (
+                    self.store.config.limits.parallel == "unlimited"
+                    or len(self.tasks) < self.store.config.limits.parallel
+                )
                 and (agent := self.store.claim())
             ):
                 self.tasks[agent["lease"]] = asyncio.create_task(self.work(agent))

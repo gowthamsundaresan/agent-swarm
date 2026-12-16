@@ -56,7 +56,7 @@ def test_adapter_pipeline(tmp_path, monkeypatch, provider):
     )
 
 
-def test_supervisor_action_through_native_protocol(monkeypatch, tmp_path):
+def test_supervisor_cannot_bypass_tool_with_final_action(monkeypatch, tmp_path):
     config = Config.load(Path("examples/subscription.yaml"))
     db = Store(tmp_path / "db", config, Scheduling(), False)
     for _ in range(2):
@@ -74,7 +74,11 @@ def test_supervisor_action_through_native_protocol(monkeypatch, tmp_path):
     binary.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path) + ":/bin:/usr/bin")
     asyncio.run(Runtime(db).work(supervisor))
-    assert len(db.snapshot()["teams"]) == 2
+    assert len(db.snapshot()["teams"]) == 1
+    assert (
+        next(a for a in db.snapshot()["agents"] if a["id"] == "supervisor")["failures"]
+        == 1
+    )
 
 
 @pytest.mark.parametrize(
@@ -100,7 +104,7 @@ def test_codex_schemas_limit_actions_by_role():
     for supervisor in (True, False):
         schema = output_schema(supervisor)
         allowed = set(schema["$defs"])
-        assert ("Create" in allowed) == supervisor
+        assert {"Create", "Manage", "Spawn"}.isdisjoint(allowed)
         assert ("Submit" in allowed) != supervisor
         for spec in schema["$defs"].values():
             assert set(spec["properties"]) == set(spec["required"])

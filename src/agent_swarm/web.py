@@ -1,6 +1,5 @@
 import asyncio
 import os
-import shutil
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import Manage, Post, Reply, Spawn, Team
+from .resources import telemetry
 from .runtime import Runtime
 from .store import Row, Store
 
@@ -42,8 +42,8 @@ def create_app(store: Store) -> FastAPI:
     def state() -> Row:
         state = store.snapshot()
         state["host"] = {
+            **telemetry(store.path.parent),
             "sandbox": runtime.can_run,
-            "disk_free": shutil.disk_usage(store.path.parent).free,
             "load": round(os.getloadavg()[0], 2),
             "cpus": os.cpu_count(),
             "tasks": len(runtime.tasks),

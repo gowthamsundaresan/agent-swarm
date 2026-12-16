@@ -1,5 +1,5 @@
 [Unit]
-Description=Agent Swarm private scheduling pilot
+Description=Agent Swarm private controller
 StartLimitIntervalSec=300
 StartLimitBurst=3
 
@@ -21,9 +21,6 @@ RestartSec=10
 TimeoutStopSec=20
 KillMode=control-group
 NoNewPrivileges=yes
-MemoryMax=6G
-CPUQuota=300%
-TasksMax=512
 
 [Install]
 WantedBy=default.target

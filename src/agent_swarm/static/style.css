@@ -829,3 +829,18 @@ details p {
 	min-width: 200px;
 	max-width: 360px;
 }
+
+.decisions table {
+	min-width: 720px;
+}
+.decisions td:nth-child(4) {
+	min-width: 260px;
+	max-width: 560px;
+}
+.decisions pre {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	max-height: 340px;
+	overflow: auto;
+	margin: 12px 0 0;
+}

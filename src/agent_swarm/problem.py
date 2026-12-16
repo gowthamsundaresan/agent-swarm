@@ -79,6 +79,9 @@ class Problem(ABC):
     def compare(self, challenger: Score, incumbent: Score) -> bool:
         """Return True only for a strict improvement."""
 
+    def search_space_size(self) -> int | None:
+        return None
+
     def presentation(self) -> "Presentation | None":
         return None
 

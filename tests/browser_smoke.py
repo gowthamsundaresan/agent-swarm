@@ -49,8 +49,12 @@ def smoke(url):
         expect(page.locator("#posts .response").first).to_contain_text(
             "A threaded reply"
         )
+        page.locator("[data-page=Decisions]").click()
+        expect(page.locator("#view")).to_contain_text("Orchestrator decisions")
         page.locator("[data-page=Resources]").click()
         expect(page.locator("#view")).to_contain_text("Session usage")
+        expect(page.locator("#view")).to_contain_text("Evaluations queued")
+        expect(page.locator("#view")).not_to_contain_text("NaN")
         page.locator("[data-page=Experiments]").click()
         expect(page.locator("#view")).to_contain_text("Solution history")
         expect(page.locator(".mergeLog")).to_contain_text("Merge log")

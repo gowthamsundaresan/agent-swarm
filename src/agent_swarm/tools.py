@@ -10,10 +10,39 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
 
-from . import sandbox
+from . import sandbox, supervision
 from .config import Post, Reply, Strict, Submit, SubmitFiles, Text
 from .problem import encode, invoke, validate_candidate
 from .store import Row, Store
+
+
+class Search(Strict):
+    query: str = Field(default="", max_length=100)
+    offset: int = Field(default=0, ge=0)
+
+
+class Call(Strict):
+    name: str = Field(min_length=1, max_length=64)
+    arguments: Row
+
+
+PUBLIC: dict[str, tuple[type[BaseModel], str]] = {
+    "tool_search": (
+        Search,
+        "Search available tools by keyword. An empty query lists names and summaries. An exact name returns its argument schema.",
+    ),
+    "tool_call": (
+        Call,
+        "Run a named tool with its arguments object. Use {} for no arguments. Results include new messages.",
+    ),
+}
+
+
+def definitions(tools: dict[str, tuple[type[BaseModel], str]]) -> list[Row]:
+    return [
+        dict(name=n, description=description, inputSchema=spec.model_json_schema())
+        for n, (spec, description) in tools.items()
+    ]
 
 
 class Read(Strict):
@@ -87,6 +116,7 @@ class Turn:
         self.native = agent["native"]
         self.cwd = store.path.resolve().parent / "sessions" / agent["identity"]
         self.cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.observations: dict[str, Row] = {}
         self.tools = {
             n: spec
             for n, spec in TOOLS.items()
@@ -96,6 +126,8 @@ class Turn:
                 or n not in ("workspace_run", "submit_candidate")
             )
         }
+        if self.actor == "supervisor":
+            self.tools.update(supervision.TOOLS)
         self.problem, extensions = store.assigned_problem(self.actor, self.lease)
         self.staged: Submit | None = None
         self.extensions = {
@@ -134,15 +166,48 @@ class Turn:
             self.seen = messages[-1]["seq"]
         return [m for m in messages if m["actor"] != self.actor]
 
+    def search(self, request: Search) -> Row:
+        query = request.query.casefold()
+        if query in self.tools:
+            return definitions({query: self.tools[query]})[0]
+        matches = [
+            dict(name=n, description=" ".join(d.split())[:160])
+            for n, (_, d) in sorted(self.tools.items())
+            if all(word in (n + " " + d).casefold() for word in query.split())
+        ]
+        end = request.offset + 10
+        return dict(
+            tools=matches[request.offset : end],
+            next_offset=end if len(matches) > end else None,
+        )
+
     async def call(self, name: str, args: Row) -> Row:
         async with self.lock:
             self.store.inbox(self.actor, self.lease, self.seen)
             self.calls += 1
-            if name not in self.tools or self.calls > 32:
+            if self.calls > 32:
+                raise ValueError("Tool call budget exhausted")
+            if name == "tool_search":
+                return self.search(Search.model_validate(args)) | {
+                    "notifications": self.inbox()
+                }
+            if name == "tool_call":
+                request = Call.model_validate(args)
+                name, args = request.name, request.arguments
+            if name not in self.tools:
                 raise ValueError("Tool unavailable")
             action = self.tools[name][0].model_validate(args, strict=True)
             data: Row = {}
-            if name in self.extensions:
+            if isinstance(action, supervision.Decision):
+                data = supervision.decide(
+                    self.store, self.lease, action, self.observations
+                )
+            elif name in supervision.TOOLS:
+                result = supervision.observe(self.store, self.lease, name, action)
+                ref = f"{self.lease}-{self.calls}"
+                self.observations[ref] = supervision.capture(name, ref, result)
+                data = dict(observation=ref, result=result)
+            elif name in self.extensions:
                 try:
                     async with asyncio.timeout(25):
                         output = await invoke(self.extensions[name].run, action)
@@ -211,19 +276,12 @@ class Turn:
             request = json.loads(await asyncio.wait_for(reader.readline(), 3))
             result: Row
             if request["method"] == "tools/list":
-                result = {
-                    "tools": [
-                        dict(
-                            name=name,
-                            description=description,
-                            inputSchema=spec.model_json_schema(),
-                        )
-                        for name, (spec, description) in self.tools.items()
-                    ]
-                }
+                result = {"tools": definitions(PUBLIC)}
             else:
                 try:
                     params = request["params"]
+                    if params["name"] not in PUBLIC:
+                        raise ValueError("Use tool_search or tool_call")
                     data = await self.call(params["name"], params.get("arguments", {}))
                     result = {"content": [{"type": "text", "text": json.dumps(data)}]}
                 except ValidationError:
@@ -232,7 +290,7 @@ class Turn:
                         "content": [
                             {
                                 "type": "text",
-                                "text": "Wrong arguments. Match the tool schema exactly. board_reply takes only integer parent and string text.",
+                                "text": "Wrong arguments. Search the exact tool name for its schema.",
                             }
                         ],
                     }
@@ -242,7 +300,7 @@ class Turn:
                         "content": [
                             {
                                 "type": "text",
-                                "text": "Tool failed. Check the input, recipient, time and workspace limits.",
+                                "text": "Tool unavailable or failed. Check tool_search, permissions and limits.",
                             }
                         ],
                     }
