@@ -53,6 +53,16 @@ class Limits(Strict):
     interval_seconds: int = Field(default=10, ge=1, le=3600)
 
 
+class Research(Strict):
+    directions: list[Text] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def distinct(self) -> Self:
+        if len({d.casefold() for d in self.directions}) != len(self.directions):
+            raise ValueError("Research directions must be distinct")
+        return self
+
+
 class Config(Strict):
     name: Text
     problem: Name = "scheduling"
@@ -62,7 +72,7 @@ class Config(Strict):
     roles: dict[Name, Text]
     teams: list[Team] = Field(min_length=1)
     supervisor: Name | None = None
-    literature: bool = True
+    research: Research | None = None
 
     def check_team(self, team: Team) -> None:
         if team.name.casefold() in {"global", "operator", "system", "supervisor"}:

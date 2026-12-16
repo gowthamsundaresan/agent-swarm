@@ -54,8 +54,8 @@ CREATE TABLE IF NOT EXISTS decisions(
 CREATE TABLE IF NOT EXISTS evaluation_target(singleton INTEGER PRIMARY KEY, slots INTEGER);
 CREATE TABLE IF NOT EXISTS cache_usage(actor TEXT PRIMARY KEY, tokens INTEGER);
 CREATE TABLE IF NOT EXISTS literature(
- task TEXT, angle TEXT, actor TEXT, lease INTEGER UNIQUE, outcome TEXT, seq INTEGER,
- PRIMARY KEY(task,angle));
+ task TEXT, direction TEXT, actor TEXT, lease INTEGER UNIQUE, outcome TEXT, seq INTEGER,
+ PRIMARY KEY(task,direction));
 CREATE TABLE IF NOT EXISTS trials(
  id INTEGER PRIMARY KEY, at REAL, actor TEXT, hypothesis TEXT, candidate TEXT UNIQUE,
  score INTEGER, previous INTEGER, promoted INTEGER, revision TEXT);
@@ -104,7 +104,7 @@ def signature(config: Config, problem: Problem, demo: bool) -> str:
         exclude={
             "limits": absent,
             "standings": config.standings == "shared",
-            "literature": config.literature,
+            **({"research": True} if config.research is None else {}),
         }
     )
     return hashlib.sha256(f"{data}:{problem.version}:{demo}".encode()).hexdigest()
@@ -412,7 +412,7 @@ class Store:
             if isinstance(action, LiteratureReport):
                 outcome = action.outcome
                 search = db.execute(
-                    "SELECT task,angle FROM literature WHERE actor=? AND lease=? AND seq IS NULL",
+                    "SELECT task,direction FROM literature WHERE actor=? AND lease=? AND seq IS NULL",
                     (actor, lease),
                 ).fetchone()
                 if not search:
@@ -809,21 +809,23 @@ class Store:
             )
             claimed = dict(agent) | {"lease": lease}
             if (
-                self.config.literature
+                self.config.research
                 and not self.demo
                 and not solved
                 and self.config.models[agent["model"]].harness == "codex"
                 and (task or not self.suite)
             ):
                 problem = task or self.config.problem
-                angle = assign_search(db, problem, agent["id"], lease)
-                if angle:
-                    claimed["literature"] = angle
+                direction = assign_search(
+                    db, problem, agent["id"], lease, self.config.research.directions
+                )
+                if direction:
+                    claimed["literature"] = direction
                     event(
                         db,
                         agent["id"],
                         "literature",
-                        f"Literature assignment · {problem} · {angle}",
+                        f"Literature assignment · {problem} · {direction[:120]}",
                     )
             return claimed
 
@@ -879,10 +881,10 @@ class Store:
                             c.model_dump() for c in regimes.constraints[task]
                         ]
             if actor == "supervisor":
-                if self.config.literature:
+                if self.config.research:
                     extra["literature"] = rows(
                         db,
-                        """SELECT task,angle,actor,seq,coalesce(outcome,
+                        """SELECT task,direction,actor,seq,coalesce(outcome,
                         CASE WHEN EXISTS(SELECT 1 FROM agents WHERE agents.lease=l.lease)
                         THEN 'assigned' ELSE 'unreported' END) AS status
                         FROM literature l ORDER BY lease DESC LIMIT 12""",

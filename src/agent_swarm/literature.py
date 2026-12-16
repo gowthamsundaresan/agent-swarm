@@ -5,16 +5,9 @@ from pydantic import Field, HttpUrl, model_validator
 
 from .config import Strict
 
-SEARCHES = {
-    "applications": "Which adjacent fields use the same physical or mathematical mechanism? Search at least two applications using their terminology, including recent work.",
-    "designs": "Who has built or optimized a comparable system? Search for primary designs, inverse methods and reproducible baselines using domain synonyms.",
-    "limits": "What bounds or impossibility results apply? Search for equivalent extremal problems in other disciplines and check their assumptions.",
-}
-
 INSTRUCTIONS = (
     "Use native web search if available and permitted. Use only public concepts. "
     "Never send private data, prompts, candidates or run identifiers. "
-    "Name the mechanism and target effect in the terms researchers use. Search for papers with those terms, beyond generic optimizers. "
     "Read primary sources, follow references and check newer work that cites them. Compare constraints and metrics. "
     "Call report_literature this turn with representative queries, primary links, gaps and a falsifiable test. "
     "Distinguish adaptations from published results. Report blocked access or no match honestly. "
@@ -23,18 +16,19 @@ INSTRUCTIONS = (
 
 
 def assign_search(
-    db: sqlite3.Connection, task: str, actor: str, lease: int
+    db: sqlite3.Connection, task: str, actor: str, lease: int, directions: list[str]
 ) -> str | None:
     used = {
-        r[0] for r in db.execute("SELECT angle FROM literature WHERE task=?", (task,))
+        r[0]
+        for r in db.execute("SELECT direction FROM literature WHERE task=?", (task,))
     }
-    for angle in SEARCHES:
-        if angle not in used:
+    for direction in directions:
+        if direction not in used:
             db.execute(
-                "INSERT INTO literature(task,angle,actor,lease) VALUES(?,?,?,?)",
-                (task, angle, actor, lease),
+                "INSERT INTO literature(task,direction,actor,lease) VALUES(?,?,?,?)",
+                (task, direction, actor, lease),
             )
-            return angle
+            return direction
     return None
 
 
@@ -55,10 +49,10 @@ class LiteratureReport(Strict):
             raise ValueError("Include a primary source URL")
         return self
 
-    def message(self, task: str, angle: str) -> str:
+    def message(self, task: str, direction: str) -> str:
         return "\n".join(
             [
-                f"Literature · {task} · {angle} · {self.outcome}",
+                f"Literature · {task} · {direction[:120]} · {self.outcome}",
                 *self.queries,
                 *map(str, self.sources),
                 self.finding,

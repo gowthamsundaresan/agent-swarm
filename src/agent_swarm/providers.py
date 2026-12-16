@@ -18,7 +18,7 @@ from .config import (
     Submit,
     SubmitFiles,
 )
-from .literature import INSTRUCTIONS, SEARCHES
+from .literature import INSTRUCTIONS
 from .store import Row
 from .tools import PUBLIC, Turn
 
@@ -174,7 +174,7 @@ def prompt(config: Config, agent: Row, instruction: str, context: Row) -> str:
     static = [PROTOCOL, SUPERVISOR if chief else WORKER]
     if not agent.get("native"):
         static.insert(0, LAUNCH)
-    if chief and config.literature:
+    if chief and config.research:
         static.append(
             "Review literature coverage. Follow up on blocked or unreported searches, "
             "and revisit missing fields at a plateau. If search is unavailable, say so. "
@@ -223,10 +223,8 @@ def prompt(config: Config, agent: Row, instruction: str, context: Row) -> str:
     ]
     if instructions:
         live["operator_messages"] = instructions
-    if angle := agent.get("literature"):
-        instruction += (
-            f"\nLiterature search · {angle}\n{SEARCHES[angle]} {INSTRUCTIONS}"
-        )
+    if direction := agent.get("literature"):
+        instruction += f"\nLiterature search\n{direction}\n{INSTRUCTIONS}"
     return (
         "\n".join(static)
         + "\nCurrent task\n"

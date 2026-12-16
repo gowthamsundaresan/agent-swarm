@@ -25,7 +25,16 @@ Claude Code and Codex can delegate work to native subagents. A child uses its pa
 
 ### Launch and literature
 
-New worker and supervisor sessions receive the same creative challenge. Resumed sessions keep their history. The first three eligible Codex turns per problem explore adjacent applications, comparable designs and theoretical limits. They use existing native search access with public terms only. Set top-level `literature: false` to skip automatic assignments. This leaves native permissions unchanged.
+New worker and supervisor sessions receive the same creative challenge. Resumed sessions keep their history. Automatic literature searches are off unless the problem repository declares directions in its run YAML.
+
+```yaml
+research:
+  directions:
+    - Find published bounds for parallel machine scheduling.
+    - Compare scheduling heuristics under the same job constraints.
+```
+
+Each problem gets one assignment per direction, in order, on eligible Codex turns. Search uses existing native permissions and public terms. A suite tracks each problem separately. Start a new run when changing directions.
 
 ### The message board
 
