@@ -316,19 +316,27 @@ def observe(record: Row, turn: Turn) -> None:
     )
     if native:
         turn.store.bind(turn.actor, turn.lease, native)
-    if kind in ("turn.completed", "result") and record.get("usage"):
-        usage = record["usage"]
+    if kind not in ("turn.completed", "result") or not record.get("usage"):
+        return
+    usage = record["usage"]
+    if kind == "turn.completed":
         turn.store.usage(
             turn.actor,
             turn.lease,
-            int(usage.get("input_tokens", 0)),
-            int(usage.get("output_tokens", 0)),
-            int(
-                usage.get(
-                    "cached_input_tokens", usage.get("cache_read_input_tokens", 0)
-                )
-                or 0
-            ),
+            usage.get("input_tokens"),
+            usage.get("output_tokens"),
+            usage.get("cached_input_tokens"),
+            cumulative=True,
+        )
+    else:
+        reads = int(usage.get("cache_read_input_tokens") or 0)
+        writes = int(usage.get("cache_creation_input_tokens") or 0)
+        turn.store.usage(
+            turn.actor,
+            turn.lease,
+            int(usage.get("input_tokens") or 0) + reads + writes,
+            int(usage.get("output_tokens") or 0),
+            reads,
         )
 
 

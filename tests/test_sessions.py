@@ -245,3 +245,71 @@ def test_shared_main_cannot_regress_across_runs(tmp_path):
     ]
     assert scores == sorted(set(scores))
     assert scores[0] == other.baseline and scores[-1] == state["score"]
+
+
+def session_tokens(store, actor):
+    agent = next(a for a in store.snapshot()["agents"] if a["id"] == actor)
+    return agent["input_tokens"], agent["cached_tokens"], agent["output_tokens"]
+
+
+def test_codex_usage_is_a_session_total_across_restarts(tmp_path):
+    store = make(tmp_path)
+    store.claim()
+    first = Turn(store, store.claim(), False)
+    native = str(uuid.uuid4())
+    providers.observe({"type": "thread.started", "thread_id": native}, first)
+    event = {
+        "type": "turn.completed",
+        "usage": {"input_tokens": 120, "cached_input_tokens": 90, "output_tokens": 15},
+    }
+    providers.observe(event, first)
+    providers.observe(event, first)
+    assert session_tokens(store, first.actor) == (120, 90, 15)
+
+    reopened = make(tmp_path)
+    turns = [Turn(reopened, reopened.claim(), False) for _ in range(2)]
+    resumed = next(t for t in turns if t.actor == first.actor)
+    assert resumed.native == native
+    providers.observe({"type": "thread.started", "thread_id": native}, resumed)
+    providers.observe(
+        {
+            "type": "turn.completed",
+            "usage": {
+                "input_tokens": 310,
+                "cached_input_tokens": 250,
+                "output_tokens": 37,
+            },
+        },
+        resumed,
+    )
+    assert session_tokens(reopened, first.actor) == (310, 250, 37)
+    with pytest.raises(ValueError):
+        providers.observe(event, first)
+    assert session_tokens(reopened, first.actor) == (310, 250, 37)
+
+
+def test_claude_turns_include_cache_reads_and_writes_once(tmp_path):
+    store = make(tmp_path)
+    turn = Turn(store, store.claim(), False)
+    record = {
+        "type": "result",
+        "usage": {
+            "input_tokens": 5,
+            "cache_read_input_tokens": 90,
+            "cache_creation_input_tokens": 25,
+            "output_tokens": 15,
+        },
+    }
+    providers.observe(record, turn)
+    providers.observe(record | {"parent_tool_use_id": "child"}, turn)
+    assert session_tokens(store, turn.actor) == (120, 90, 15)
+    store.finish(turn.actor, turn.lease)
+    with store.transaction() as db:
+        db.execute("UPDATE agents SET due=0 WHERE id=?", (turn.actor,))
+    resumed = Turn(store, store.claim(), False)
+    assert resumed.actor == turn.actor
+    providers.observe(
+        {"type": "result", "usage": {"input_tokens": 30, "output_tokens": 2}},
+        resumed,
+    )
+    assert session_tokens(store, turn.actor) == (150, 90, 17)

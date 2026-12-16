@@ -244,18 +244,36 @@ class Store:
                 event(db, actor, "session", "Native session connected")
 
     def usage(
-        self, actor: str, lease: int, incoming: int, outgoing: int, cached: int = 0
+        self,
+        actor: str,
+        lease: int,
+        incoming: int | None,
+        outgoing: int | None,
+        cached: int | None = None,
+        *,
+        cumulative: bool = False,
     ) -> None:
         with self.transaction() as db:
             self.check_lease(db, actor, lease)
-            if cached > 0:
+            if cumulative:
+                db.execute(
+                    "UPDATE sessions SET input_tokens=coalesce(?,input_tokens),output_tokens=coalesce(?,output_tokens) WHERE actor=?",
+                    (incoming, outgoing, actor),
+                )
+                if cached is not None:
+                    db.execute(
+                        "INSERT OR REPLACE INTO cache_usage(actor,tokens) VALUES(?,?)",
+                        (actor, cached),
+                    )
+                return
+            if cached:
                 db.execute(
                     "INSERT INTO cache_usage VALUES(?,?) ON CONFLICT(actor) DO UPDATE SET tokens=tokens+excluded.tokens",
                     (actor, cached),
                 )
             db.execute(
                 "UPDATE sessions SET input_tokens=input_tokens+?,output_tokens=output_tokens+? WHERE actor=?",
-                (incoming, outgoing, actor),
+                (incoming or 0, outgoing or 0, actor),
             )
 
     def workspace(self, actor: str, lease: int, files: str | None = None) -> str:

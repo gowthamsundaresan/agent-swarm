@@ -246,7 +246,7 @@ function resources() {
  <section class="panel table"><div class="panelHead"><h2>Session usage</h2><small>Reported tokens</small></div>
  <table><thead><tr><th>Agent</th><th>Model and account</th><th>Turns</th><th>Input</th><th>Cache reads</th><th>Output</th><th>Unread</th><th>Workspace</th></tr></thead><tbody>
  ${s.agents.map((a) => `<tr><td><button class="plain" data-agent="${a.id}">${a.id}</button></td><td>${modelLabel(s.config.models[a.model])}</td><td>${a.turns}</td><td>${a.input_tokens.toLocaleString()}</td><td>${a.cached_tokens.toLocaleString()}</td><td>${a.output_tokens.toLocaleString()}</td><td>${a.unread}</td><td>${Math.ceil((a.workspace_bytes - 2) / 1024)} KB</td></tr>`).join('')}
- </tbody></table><p class="pad muted">Cache reads are provider-reported input tokens. Zero may mean unreported. Token counts are provider-specific and exclude unreported usage.</p></section>`
+ </tbody></table><p class="pad muted">Input includes cache reads and writes. Cache reads are shown separately for reference. Totals reflect usage reported by each provider.</p></section>`
 }
 function progression() {
 	const points = [...s.progression].reverse()
