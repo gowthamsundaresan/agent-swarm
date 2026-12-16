@@ -1,5 +1,6 @@
 """One durable run per database. Every policy decision and its events commit together."""
 
+import asyncio
 import hashlib
 import json
 import os
@@ -10,9 +11,23 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from weakref import WeakValueDictionary
 
 from .config import Config, Manage, Member, Post, Quiet, Reply, Spawn, Submit, Team
-from .problem import Problem
+from .problem import (
+    Legacy,
+    Problem,
+    Score,
+    VectorProblem,
+    checked_baseline,
+    checked_score,
+    encode,
+    improves,
+    invoke,
+    registered_tools,
+    validate_candidate,
+)
+from .problem import adapt as adapt_problem
 
 Row = dict[str, Any]
 SCHEMA = """
@@ -35,7 +50,23 @@ CREATE TABLE IF NOT EXISTS trials(
 
 
 def rows(db: sqlite3.Connection, query: str, *args: Any) -> list[Row]:
-    return [dict(row) for row in db.execute(query, args)]
+    result = [dict(row) for row in db.execute(query, args)]
+    for row in result:
+        for field in ("score", "previous"):
+            if field in row:
+                row[field] = restore_score(row[field])
+    return result
+
+
+def pack_score(score: Score) -> int | str:
+    # Preserve the original INTEGER layout. A prefix prevents SQLite coercing floats.
+    return score if type(score) is int else "json:" + encode(score)
+
+
+def restore_score(value: int | str) -> Score:
+    if isinstance(value, str):
+        return checked_score(json.loads(value.removeprefix("json:")))
+    return value
 
 
 MESSAGES = """SELECT e.*,r.parent,coalesce(r.root,e.seq) AS root
@@ -53,9 +84,13 @@ def event(
 
 
 def signature(config: Config, problem: Problem, demo: bool) -> str:
-    return hashlib.sha256(
-        f"{config.model_dump_json()}:{problem.version}:{demo}".encode()
-    ).hexdigest()
+    # Preserve signatures of older runs when no evaluation deadline is specified.
+    data = config.model_dump_json(
+        exclude={"limits": {"evaluation_timeout_seconds"}}
+        if config.limits.evaluation_timeout_seconds is None
+        else None
+    )
+    return hashlib.sha256(f"{data}:{problem.version}:{demo}".encode()).hexdigest()
 
 
 class Store:
@@ -63,11 +98,15 @@ class Store:
         self,
         path: Path,
         config: Config,
-        problem: Problem,
+        problem: Problem | VectorProblem,
         demo: bool,
         domain_root: Path | None = None,
     ):
+        problem = adapt_problem(problem)
         self.path, self.config, self.problem, self.demo = path, config, problem, demo
+        self.instruction = problem.describe()
+        self.extensions = registered_tools(problem)
+        self._active: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.run_id = str(path.resolve())
         domain = domain_root or (
             Path(os.environ["SWARM_DOMAIN_ROOT"])
@@ -79,9 +118,7 @@ class Store:
             version = hashlib.sha256(problem.version.encode()).hexdigest()[:16]
             self.domain = domain / config.problem / version
         self.domain.mkdir(parents=True, exist_ok=True)
-        self.baseline = problem.score(problem.baseline)
-        if type(self.baseline) is not int:
-            raise ValueError("Evaluator baseline must be integer points")
+        initial_data, self.baseline = checked_baseline(problem)
         expected = signature(config, problem, demo)
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.transaction() as db:
@@ -112,21 +149,28 @@ class Store:
             if not db.execute("SELECT 1 FROM domain.winners LIMIT 1").fetchone():
                 db.execute(
                     "INSERT INTO domain.winners VALUES(0,'',0,?,'baseline',?,?,NULL)",
-                    (time.time(), self.baseline, json.dumps(problem.baseline)),
+                    (time.time(), pack_score(self.baseline), initial_data),
                 )
-            # Import only verified improvements from runs created before the shared main ledger.
-            latest = self.best(db)[0]
-            for prior in rows(
-                db,
-                "SELECT * FROM trials WHERE promoted=1 AND score>? ORDER BY id",
-                latest,
-            ):
-                if (
-                    prior["score"] > latest
-                    and problem.score(json.loads(prior["candidate"])) == prior["score"]
+            start = db.execute(
+                "SELECT score,candidate FROM domain.winners WHERE ordinal=0"
+            ).fetchone()
+            if restore_score(start[0]) != self.baseline or start[1] != initial_data:
+                raise ValueError("Baseline changed. Use a new problem version and run.")
+            # Only legacy vector databases predate the shared solution ledger.
+            if isinstance(problem, Legacy):
+                latest = self.best(db)[0]
+                for prior in rows(
+                    db,
+                    "SELECT * FROM trials WHERE promoted=1 AND score>? ORDER BY id",
+                    latest,
                 ):
-                    self.enqueue(db, prior["id"])
-                    latest = prior["score"]
+                    if (
+                        improves(self.problem, prior["score"], latest)
+                        and problem.evaluate(json.loads(prior["candidate"]))
+                        == prior["score"]
+                    ):
+                        self.enqueue(db, prior["id"])
+                        latest = prior["score"]
             for agent in rows(
                 db, "SELECT id FROM agents WHERE id NOT IN (SELECT actor FROM sessions)"
             ):
@@ -287,6 +331,21 @@ class Store:
         action: Team | Manage | Post | Submit | Spawn | Reply | Quiet,
         lease: int | None = None,
     ) -> None:
+        if isinstance(action, Submit):
+            # Synchronous entry point for embedders. The live runtime awaits submit.
+            if isinstance(self.problem, Legacy):
+                data = self.prepare(actor, lease, action)
+                if data is not None:
+                    self._commit_trial(
+                        actor,
+                        lease,
+                        action,
+                        data,
+                        self.problem.evaluate(json.loads(data)),
+                    )
+            else:
+                asyncio.run(self.submit(actor, lease, action))
+            return
         with self.transaction() as db:
             self.check_lease(db, actor, lease)
             parent = None
@@ -348,10 +407,6 @@ class Store:
                     db.execute(
                         "UPDATE agents SET due=0 WHERE id='supervisor' AND lease IS NULL"
                     )
-            elif isinstance(action, Submit):
-                if actor in ("operator", "supervisor"):
-                    raise ValueError("Only workers submit")
-                self.evaluate(db, actor, action)
             elif actor not in ("operator", "supervisor"):
                 raise ValueError("Workers cannot manage teams")
             elif isinstance(action, Spawn):
@@ -381,53 +436,95 @@ class Store:
             (self.run_id, trial),
         )
 
-    def best(self, db: sqlite3.Connection) -> tuple[int, list[int]]:
+    def best(self, db: sqlite3.Connection) -> tuple[Score, Any]:
         row = db.execute(
             "SELECT score,candidate FROM domain.winners ORDER BY ordinal DESC LIMIT 1"
         ).fetchone()
-        return (
-            (row[0], json.loads(row[1]))
-            if row
-            else (self.baseline, self.problem.baseline)
-        )
+        return restore_score(row[0]), json.loads(row[1])
 
-    def evaluate(self, db: sqlite3.Connection, actor: str, action: Submit) -> None:
-        candidate = json.dumps(action.candidate)
+    def duplicate(self, db: sqlite3.Connection, actor: str, data: str) -> bool:
         prior = db.execute(
-            "SELECT id FROM trials WHERE candidate=?", (candidate,)
+            "SELECT id FROM trials WHERE candidate=?", (data,)
         ).fetchone()
         if prior:
             event(db, actor, "duplicate", f"Reused experiment #{prior[0]}")
-            return
-        score = self.problem.score(action.candidate)
-        if type(score) is not int:
-            raise ValueError("Evaluator must return integer points")
-        previous, _ = self.best(db)
-        promoted = score > previous
-        result = db.execute(
-            "INSERT INTO trials VALUES(NULL,?,?,?,?,?,?,?,NULL)",
-            (
-                time.time(),
+        return bool(prior)
+
+    def prepare(self, actor: str, lease: int | None, action: Submit) -> str | None:
+        if actor in ("supervisor", "operator"):
+            raise ValueError("Only workers submit")
+        data = encode(action.candidate)
+        with self.transaction() as db:
+            self.check_lease(db, actor, lease)
+            if self.duplicate(db, actor, data):
+                return None
+        validate_candidate(self.problem, data)
+        return data
+
+    async def submit(self, actor: str, lease: int | None, action: Submit) -> None:
+        # Within a run, concurrent identical submissions share one evaluation.
+        key = encode(action.candidate)
+        lock = self._active.setdefault(key, asyncio.Lock())
+        async with lock:
+            data = self.prepare(actor, lease, action)
+            if data is None:
+                return
+            assert lease is not None
+            self.record(actor, lease, "Evaluating submission")
+            deadline = asyncio.timeout(
+                self.config.limits.evaluation_timeout_seconds or 3600
+            )
+            async with deadline:
+                score = checked_score(
+                    await invoke(self.problem.evaluate, json.loads(data))
+                )
+            if deadline.expired():
+                raise TimeoutError("Evaluation deadline exceeded")
+            self._commit_trial(actor, lease, action, data, score)
+
+    def _commit_trial(
+        self, actor: str, lease: int | None, action: Submit, data: str, score: Score
+    ) -> None:
+        with self.transaction() as db:
+            self.check_lease(db, actor, lease)
+            if self.duplicate(db, actor, data):
+                return
+            previous, _ = self.best(db)
+            promoted = improves(self.problem, score, previous)
+            result = db.execute(
+                "INSERT INTO trials VALUES(NULL,?,?,?,?,?,?,?,NULL)",
+                (
+                    time.time(),
+                    actor,
+                    action.hypothesis,
+                    data,
+                    pack_score(score),
+                    pack_score(previous),
+                    promoted,
+                ),
+            )
+            if promoted:
+                self.enqueue(db, result.lastrowid)
+            event(
+                db,
                 actor,
-                action.hypothesis,
-                candidate,
-                score,
-                previous,
-                promoted,
-            ),
-        )
-        if promoted:
-            self.enqueue(db, result.lastrowid)
-        event(
-            db,
-            actor,
-            "promoted" if promoted else "evaluated",
-            f"#{result.lastrowid} · {score} pts · {action.hypothesis}",
-        )
+                "promoted" if promoted else "evaluated",
+                f"#{result.lastrowid} · {encode(score)[:200]} · {action.hypothesis}",
+            )
 
     def solved(self, db: sqlite3.Connection) -> bool:
-        bound = getattr(self.problem, "upper_bound", None)
-        return not self.demo and bound is not None and self.best(db)[0] >= bound
+        return not self.demo and self.problem.solved(self.best(db)[0]) is True
+
+    def experiment(self, actor: str, lease: int, trial: int | None = None) -> Row:
+        with self.transaction(False) as db:
+            self.check_lease(db, actor, lease)
+            if trial is None:
+                score, candidate = self.best(db)
+                return dict(score=score, candidate=candidate)
+            records = rows(db, "SELECT * FROM trials WHERE id=?", trial)
+            if not records:
+                raise ValueError("Unknown experiment")
+            return records[0] | {"candidate": json.loads(records[0]["candidate"])}
 
     def claim(self) -> Row | None:
         with self.transaction() as db:
@@ -543,7 +640,7 @@ class Store:
                 demo=self.demo,
                 solved=solved,
                 version=self.problem.version,
-                instruction=self.problem.instruction,
+                instruction=self.instruction,
                 baseline=self.baseline,
                 champion=rows(
                     db,

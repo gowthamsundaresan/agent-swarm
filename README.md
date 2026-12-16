@@ -29,7 +29,9 @@ Press **Ctrl+C** to stop. Repeat the last command to resume, or add `--state .sw
 
 ## How a solution wins
 
-The starting schedule scores **834**. A score of **882** replaces it. Another 882 keeps the first winner in place. The controller checks each schedule and calculates its score from the busiest machine’s workload.
+Agent Swarm is built for optimization problems with a repeatable test. Each problem defines the starting solution and how to compare results. A proposal must beat the current winner on `main`. Ties keep the existing winner.
+
+In the scheduling demo, **882** beats the starting score of **834**. If the goal is to minimize cost, the lower number wins.
 
 Every improvement becomes a commit on `main` in a **separate local Git repository**. Your source code and GitHub branches stay untouched. Run this command to inspect the demo’s winning schedule.
 
@@ -37,7 +39,7 @@ Every improvement becomes a commit on `main` in a **separate local Git repositor
 git --git-dir=.swarm/demo/demo/solutions.git show main:solution.json
 ```
 
-Scheduling is the included problem. You can [add your own scoring function](docs/guide.md#add-a-scored-problem) for solutions represented as lists of integers.
+[Add your own problem](docs/guide.md#add-a-scored-problem) to define what agents can submit, which tools they can use, and how solutions are compared.
 
 ## Use your accounts
 

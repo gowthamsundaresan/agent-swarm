@@ -5,8 +5,8 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from . import providers, sandbox
-from .config import Create, Post, Submit
-from .problem import Scheduling
+from .config import Create, Quiet, Submit, SubmitFiles
+from .problem import Legacy
 from .publish import publish
 from .store import Row, Store, event, rows
 from .tools import Turn
@@ -33,33 +33,14 @@ class Runtime:
                 )
                 await asyncio.sleep(2 + lease % 5)
                 problem = store.problem
-                assert isinstance(problem, Scheduling)
-                if lease % 5 == 1 or actor == "supervisor":
-                    store.act(
-                        actor,
-                        Post(
-                            text=f"Best load is {1000 - context['score']}. Testing a different job order next."
-                        ),
-                        lease,
-                    )
-                else:
-                    hypothesis, candidate = problem.simulate(
-                        lease, context["candidate"]
-                    )
-                    store.act(
-                        actor,
-                        Submit(
-                            kind="submit", hypothesis=hypothesis, candidate=candidate
-                        ),
-                        lease,
-                    )
+                assert isinstance(problem, Legacy)
+                simulate = problem.demo_action
+                action = simulate(lease, actor, context["score"], context["candidate"])
             else:
                 turn = Turn(store, agent, self.can_run)
                 context["notifications"] = turn.inbox()
                 model = store.config.models[agent["model"]]
-                text = providers.prompt(
-                    store.config, agent, store.problem.instruction, context
-                )
+                text = providers.prompt(store.config, agent, store.instruction, context)
                 store.record(
                     actor, lease, f"Requested {model.harness} action using {model.id}"
                 )
@@ -70,6 +51,17 @@ class Runtime:
                     supervisor=actor == "supervisor",
                     turn=turn,
                 )
+                if turn.staged is not None:
+                    if not isinstance(action, Quiet):
+                        raise ValueError(
+                            "A staged submission requires a quiet final action"
+                        )
+                    action = turn.staged
+                elif isinstance(action, SubmitFiles):
+                    action = turn.from_files(action)
+            if isinstance(action, Submit):
+                await store.submit(actor, lease, action)
+            else:
                 store.act(
                     actor, action.team if isinstance(action, Create) else action, lease
                 )

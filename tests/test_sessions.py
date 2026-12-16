@@ -140,6 +140,9 @@ def test_stdio_mcp_uses_scoped_tools(tmp_path):
                 "board_read",
                 "board_reply",
                 "board_post",
+                "get_incumbent",
+                "get_experiment",
+                "submit_candidate",
             }
             assert (
                 results[3]["isError"]

@@ -11,11 +11,24 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
-from .config import Config, Create, Manage, Model, Post, Quiet, Reply, Spawn, Submit
+from .config import (
+    Config,
+    Create,
+    Manage,
+    Model,
+    Post,
+    Quiet,
+    Reply,
+    Spawn,
+    Submit,
+    SubmitFiles,
+)
 from .store import Row
 from .tools import Turn
 
-actions = TypeAdapter(Quiet | Reply | Post | Submit | Create | Manage | Spawn)
+actions = TypeAdapter(
+    Quiet | Reply | Post | Submit | SubmitFiles | Create | Manage | Spawn
+)
 
 
 def output_schema(supervisor: bool) -> Row:
@@ -23,8 +36,18 @@ def output_schema(supervisor: bool) -> Row:
     schema = (
         TypeAdapter(Quiet | Reply | Post | Create | Manage | Spawn).json_schema()
         if supervisor
-        else TypeAdapter(Quiet | Reply | Post | Submit).json_schema()
+        else TypeAdapter(Quiet | Reply | Post | Submit | SubmitFiles).json_schema()
     )
+    if not supervisor:
+        # Structured outputs require closed object schemas. Encode arbitrary JSON
+        # as a string on this wire only. Preserve the existing vector form.
+        schema["$defs"].pop("JsonValue", None)
+        schema["$defs"]["Submit"]["properties"]["candidate"] = {
+            "anyOf": [
+                {"type": "array", "items": {"type": "integer"}},
+                {"type": "string"},
+            ]
+        }
     for definition in schema["$defs"].values():
         definition["required"] = list(definition["properties"])
         for prop in definition["properties"].values():
@@ -141,7 +164,10 @@ def prompt(config: Config, agent: Row, instruction: str, context: Row) -> str:
     else:
         job = (
             f"{config.roles[agent['role']]} Your team's focus is {agent['focus']}. "
-            'You may also return {"kind":"submit","hypothesis":"short experiment description","candidate":[0,1,2]}.'
+            'Submit one solution with {"kind":"submit","hypothesis":"short experiment description","candidate":...}. '
+            "Use the problem specification for the candidate format. For saved workspace files use "
+            '{"kind":"submit_files","hypothesis":"...","files":["name"],"parameters_json":"{}"}. '
+            "If you staged a submission with submit_candidate, finish with quiet."
         )
     return (
         f"You are {agent['id']}. Problem: {instruction} {job} "
@@ -228,7 +254,7 @@ async def invoke(
     *,
     supervisor: bool = False,
     turn: Turn | None = None,
-) -> Post | Submit | Create | Manage | Spawn | Quiet | Reply:
+) -> Post | Submit | SubmitFiles | Create | Manage | Spawn | Quiet | Reply:
     from contextlib import AsyncExitStack
 
     async with AsyncExitStack() as stack:
@@ -247,6 +273,8 @@ async def invoke(
             index = argv.index("resume") if "resume" in argv else len(argv) - 1
             argv[index:index] = ["--output-schema", str(schema_path)]
             text += ' Wrap your response in {"action": ...} as specified by the output schema.'
+            if not supervisor:
+                text += " For submit, encode candidate as a JSON string containing the entire value. Integer arrays may also be sent directly."
         proc = await asyncio.create_subprocess_exec(
             *argv,
             cwd=directory,
@@ -284,5 +312,10 @@ async def invoke(
             envelope = TypeAdapter(dict[str, Any]).validate_json(answer)
             if set(envelope) != {"action"}:
                 raise ValueError("Missing action envelope")
-            return actions.validate_python(envelope["action"])
+            action = TypeAdapter(dict[str, Any]).validate_python(envelope["action"])
+            if action.get("kind") == "submit" and isinstance(
+                action.get("candidate"), str
+            ):
+                action["candidate"] = json.loads(action["candidate"])
+            return actions.validate_python(action)
         return actions.validate_json(answer)

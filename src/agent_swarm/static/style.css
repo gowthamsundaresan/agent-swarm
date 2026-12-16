@@ -799,3 +799,13 @@ details p {
 }
 
 .eventBody p {white-space:pre-wrap}
+
+.value.metrics {
+    display: block;
+    font-size: 15px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+.value.metrics small {
+    display: block;
+}

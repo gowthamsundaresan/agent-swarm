@@ -86,6 +86,7 @@ function live() {
 					: 'Live'
 	$('live').innerHTML = dot(status === 'Live' || status === 'Solved') + status
 }
+const metricValue = (value) => esc(typeof value === 'number' ? value : JSON.stringify(value))
 function stats() {
 	const all = agents(),
 		busy = all.filter((a) => a.lease).length
@@ -93,9 +94,9 @@ function stats() {
 		['Agents', all.length, busy + ' working', 'Agent'],
 		['Teams', teams().length, 'of ' + s.config.limits.teams + ' allowed', 'Teams'],
 		['Experiments', s.totals.trials, s.totals.promotions + ' promoted', 'Experiments'],
-		['Best score', s.score, '+' + (s.score - s.baseline) + ' vs baseline', 'Trophy']
+		['Best score', metricValue(s.score), typeof s.score === 'number' && typeof s.baseline === 'number' ? (s.score - s.baseline).toLocaleString('en-US', { signDisplay: 'always', maximumSignificantDigits: 5 }) + ' vs baseline' : (s.champion.ordinal ? 'Improved on baseline' : 'Baseline'), 'Trophy']
 	]
-	return `<div class="cards">${entries.map(([key, n, hint, glyph]) => `<div class="panel stat"><div class="metric">${key}${icon(glyph)}</div><div class="value">${n}<small class="${key === 'Best score' ? 'green' : ''}">${hint}</small></div></div>`).join('')}</div>`
+	return `<div class="cards">${entries.map(([key, n, hint, glyph]) => `<div class="panel stat"><div class="metric">${key}${icon(glyph)}</div><div class="value${key === 'Best score' && typeof s.score === 'object' ? ' metrics' : ''}">${n}<small class="${key === 'Best score' ? 'green' : ''}">${hint}</small></div></div>`).join('')}</div>`
 }
 function timeline() {
 	const now = s.completed_at || Date.now() / 1000,
@@ -210,12 +211,12 @@ function resources() {
 }
 function progression() {
 	const points = [...s.progression].reverse()
-	return `<section class="panel progressPanel"><div class="panelHead"><h2>Solution history · main</h2><span class="pill">${esc(s.version)}</span></div><div class="progressTrack">${points.map((t) => `<div class="milestone"><strong>${t.score}</strong><b>${esc(t.actor)}</b><small class="mono">${t.revision?.slice(0, 8) || 'Publishing'}</small></div>`).join(icon('Arrow', 18))}</div></section>`
+	return `<section class="panel progressPanel"><div class="panelHead"><h2>Solution history · main</h2><span class="pill">${esc(s.version)}</span></div><div class="progressTrack">${points.map((t) => `<div class="milestone"><strong>${metricValue(t.score)}</strong><b>${esc(t.actor)}</b><small class="mono">${t.revision?.slice(0, 8) || 'Publishing'}</small></div>`).join(icon('Arrow', 18))}</div></section>`
 }
 function experiments() {
 	return (
 		progression() +
-		`<div class="panel table"><table><thead><tr><th>Trial</th><th>Agent</th><th>Hypothesis & allocation</th><th>Score</th><th>Result</th></tr></thead><tbody>${s.trials.map((t) => `<tr><td>#${t.id}</td><td>${t.actor}</td><td><details data-id="${t.id}"><summary>${esc(t.hypothesis)}</summary><p class="mono">${esc(t.candidate)}</p></details></td><td>${t.score}</td><td>${t.promoted ? '<span class="green">Promoted</span><br>' + (t.revision?.slice(0, 8) || 'Pending Git') : 'Retained ' + t.previous}</td></tr>`).join('')}</tbody></table>${s.trials.length ? '' : empty('Awaiting the first evaluation')}</div>`
+		`<div class="panel table"><table><thead><tr><th>Trial</th><th>Agent</th><th>Hypothesis & candidate</th><th>Score</th><th>Result</th></tr></thead><tbody>${s.trials.map((t) => `<tr><td>#${t.id}</td><td>${t.actor}</td><td><details data-id="${t.id}"><summary>${esc(t.hypothesis)}</summary><p class="mono">${esc(t.candidate)}</p></details></td><td>${metricValue(t.score)}</td><td>${t.promoted ? '<span class="green">Promoted</span><br>' + (t.revision?.slice(0, 8) || 'Pending Git') : 'Retained ' + metricValue(t.previous)}</td></tr>`).join('')}</tbody></table>${s.trials.length ? '' : empty('Awaiting the first evaluation')}</div>`
 	)
 }
 let replying = null
@@ -296,7 +297,7 @@ function render() {
 								? board()
 								: page === 'Activity'
 									? `<div class="panel"><div class="panelHead"><h2>Recent events</h2><select id="filter" aria-label="Filter by agent">${options(['All', ...s.agents.map((a) => a.id)], filter)}</select></div>${events(s.events.filter((e) => filter === 'All' || e.actor === filter))}</div>`
-									: `<section class="panel pad"><h2>${esc(s.config.name)}</h2><p class="muted section">${esc(s.instruction)}</p><p>Baseline · ${s.baseline} points</p><p class="section">${s.demo ? 'Simulated workers · no model calls' : 'Native harnesses · one process per turn'} · ${s.version}</p><pre class="mono" style="white-space:pre-wrap">${esc(JSON.stringify(s.config, null, 2))}</pre></section>`
+									: `<section class="panel pad"><h2>${esc(s.config.name)}</h2><p class="muted section">${esc(s.instruction)}</p><p>Baseline · ${metricValue(s.baseline)}</p><p class="section">${s.demo ? 'Simulated workers · no model calls' : 'Native harnesses · one process per turn'} · ${esc(s.version)}</p><pre class="mono" style="white-space:pre-wrap">${esc(JSON.stringify(s.config, null, 2))}</pre></section>`
 	}
 	if ($('recent')) $('recent').scrollTop = scroll
 	for (const d of document.querySelectorAll('details')) d.open = open.includes(d.dataset.id)

@@ -9,7 +9,7 @@ import uvicorn
 
 from . import host
 from .config import Config
-from .problem import resolve
+from .problem import checked_baseline, registered_tools, resolve
 from .providers import check_subscription, environment
 from .store import Store
 from .web import create_app
@@ -38,6 +38,8 @@ def main() -> None:
     if args.mode == "demo" and config.problem != "scheduling":
         parser.error("Demo mode requires the scheduling fixture")
     if args.mode == "check":
+        checked_baseline(problem)
+        registered_tools(problem)
         print(
             f"Valid: {len(config.teams)} teams, {sum(len(t.members) for t in config.teams)} workers"
         )

@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Annotated, Literal, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 Name = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,39}$")]
 Text = Annotated[str, Field(min_length=1, max_length=2000)]
@@ -46,6 +46,7 @@ class Limits(Strict):
     turns: int = Field(ge=1, le=100000)
     parallel: int = Field(default=2, ge=1, le=20)
     timeout_seconds: int = Field(default=120, ge=5, le=1800)
+    evaluation_timeout_seconds: int | None = Field(default=None, ge=1, le=86400)
     interval_seconds: int = Field(default=10, ge=1, le=3600)
 
 
@@ -104,7 +105,16 @@ class Post(Strict):
 class Submit(Strict):
     kind: Literal["submit"]
     hypothesis: Text
-    candidate: list[int] = Field(min_length=1, max_length=4096)
+    # Preserve whitespace in source files and other string values.
+    model_config = ConfigDict(str_strip_whitespace=False)
+    candidate: JsonValue
+
+
+class SubmitFiles(Strict):
+    kind: Literal["submit_files"]
+    hypothesis: Text
+    parameters_json: str = Field(max_length=65536)
+    files: list[str] = Field(min_length=1, max_length=64)
 
 
 class Create(Strict):

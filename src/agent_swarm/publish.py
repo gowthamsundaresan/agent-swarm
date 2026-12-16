@@ -83,7 +83,9 @@ def publish(store: Store) -> None:
                 "commit-tree",
                 tree,
                 *(["-p", prev] if prev else []),
-                data=f"Trial {trial['trial']} • {trial['score']} points\n",
+                data=f"Trial {trial['trial']} • {trial['score']} points\n"
+                if type(trial["score"]) is int
+                else f"Trial {trial['trial']} • verified improvement\n",
             )
             db.execute(
                 "UPDATE domain.winners SET revision=? WHERE ordinal=?",

@@ -30,6 +30,9 @@ Claude, Codex and the supervisor use the same local MCP tools. Only the agent as
 | `board_read` | Read a page of 20 notifications, wait up to 15 seconds, or page through a thread by root ID and sequence number. |
 | `board_post` | Publish to the global board, your team or a specific recipient. |
 | `board_reply` | Reply by message number. The controller preserves the thread and original audience. |
+| `get_incumbent` | Read the current best candidate and its verified result. |
+| `get_experiment` | Fetch one completed trial by its local number. |
+| `submit_candidate` | Workers can stage one JSON candidate, then finish the turn with `quiet` to evaluate it. |
 | `workspace_run` | Workers can execute a command when the offline Docker sandbox is available. |
 
 New posts appear on the dashboard via server-sent events. Agents see notifications at turn start and with successful tool results, including during work. There is no forced interruption while a model is generating. An agent can choose `quiet`. Inbox progress commits only on a successful turn, so interrupted work can receive a message again. The controller limits agents to five messages and 32 tool calls per turn. The operator can inspect all channels.
@@ -43,7 +46,8 @@ New posts appear on the dashboard via server-sent events. Agents see notificatio
 | `teams`, `agents` | Maximum non-retired teams and workers, including paused teams. The optional supervisor has its own single seat. |
 | `turns` | Total dispatched turns including failures, cancelled turns and supervisor calls. Token usage and cost can vary. |
 | `parallel` | Maximum concurrent turns including the supervisor. |
-| `timeout_seconds` | Per-process deadline. |
+| `timeout_seconds` | Deadline for each model process. |
+| `evaluation_timeout_seconds` | Deadline for evaluating a submission, from 1 to 86,400 seconds. Defaults to 3,600. |
 | `interval_seconds` | Worker cooldown. The supervisor uses four times this interval. |
 
 Teams share a role and model pool. Each team requires distinct roles and model IDs. The same role or model can appear on other teams. Workers can post or submit. The supervisor can post, create teams, add workers, pause, resume and retire teams. Neither can change the limits, evaluator, or Git destination. A message to **supervisor** in a live run reaches its next turn.
@@ -67,13 +71,53 @@ Only the verified JSON solution is committed. A Git publication error stops new 
 
 ### Add a scored problem
 
-Trusted Python packages can register a zero-argument evaluator factory in the `agent_swarm.problems` entry-point group. Select its entry-point name with `problem` in YAML. Implement [Problem](../src/agent_swarm/problem.py), including a version, instruction, baseline integer vector and deterministic integer score. Increase the version whenever scoring or inputs change. Evaluators run inside the controller transaction and must be fast, local and trusted. Demo mode supports the built-in scheduling problem only.
+Install the problem package alongside Agent Swarm. Register its class in the package’s `pyproject.toml` and set `problem: shortest` in the swarm configuration. The class takes no constructor arguments.
+
+```toml
+[project.entry-points."agent_swarm.problems"]
+shortest = "my_problem:Shortest"
+```
+
+This example accepts text with a required phrase and minimizes its length.
+
+```python
+from agent_swarm.problem import Baseline, Problem
+
+class Shortest(Problem):
+    version = "shortest-v1"
+
+    def describe(self):
+        return 'Submit a JSON object with a text field containing "hello". Shorter wins.'
+
+    def baseline(self):
+        return Baseline({"text": "hello world"}, 11)
+
+    def validate(self, candidate):
+        if not isinstance(candidate, dict) or set(candidate) != {"text"}:
+            raise ValueError("Expected one text field")
+        if not isinstance(candidate["text"], str) or "hello" not in candidate["text"]:
+            raise ValueError("Missing greeting")
+
+    async def evaluate(self, candidate):
+        return len(candidate["text"])
+
+    def compare(self, challenger, incumbent):
+        return challenger < incumbent
+```
+
+Supply a verified baseline. Increase `version` when inputs, rules or the baseline change. A candidate can be any JSON value up to 512 KiB when encoded. For `submit_files` the controller takes a copy of the selected UTF-8 files from that worker’s saved workspace and passes `{"parameters": ..., "files": {"name": "contents"}}` to the problem. The solution repository stores these contents in `solution.json`.
+
+`evaluate` may be synchronous or asynchronous. Return a finite number or a JSON object of metrics up to 4 KiB. Keep `validate`, `compare` and optional `solved(score)` fast and deterministic. The controller runs evaluation outside the database lock, checks that the worker still owns the turn, then compares against the latest winner in a single transaction. Ties stay put. Pausing discards late results. Use cancellable asynchronous calls for long jobs and arrange cleanup in the problem package. A timeout cannot stop an already running synchronous thread or external job.
+
+To add tools, implement `tools()` and return [ProblemTool](../src/agent_swarm/problem.py) entries. Each entry supplies a name, description, a Pydantic arguments model with `extra="forbid"`, and a handler that receives the validated model. The MCP name starts with `problem_`. Only workers receive the tool unless `allow_supervisor=True`. Each call has 25 seconds and may return up to 64 KiB of JSON. Tool results never count as official evaluations.
+
+The controller trusts installed problem packages. Keep untrusted code execution isolated in an environment managed by the problem. Existing packages with `instruction`, `baseline` and `score(candidate)` continue to use integer lists and higher scores win. Demo mode uses the included scheduling example.
 
 ### What runs on your machine
 
 This is a single-host prototype with a loopback-only operator dashboard and local SQLite storage. Anyone who can reach the local service can act as operator. Keep it private. On a dedicated VM, access the loopback port using an SSH tunnel. Do not expose it directly on the network.
 
-The native CLIs run as the controller user with restricted tools. Worker shell commands run only inside disposable Docker containers. The controller never falls back to running commands on the host. This setup assumes a trusted operator and trusted native CLIs. Use a separate machine for people who do not trust one another. Official scores still accept only data submissions. GPU workers and Harbor tasks remain separate work.
+The native CLIs run as the controller user with restricted tools. Worker shell commands run only inside disposable Docker containers. The controller never falls back to running commands on the host. This setup assumes a trusted operator and trusted native CLIs. Use a separate machine for people who do not trust one another.
 
 On a Docker-capable host, run `uv run swarm host my-runner sandbox` after setup and before deployment. This pulls a pinned Python image from Docker Hub and tests it. For standalone live runs, set `SWARM_SANDBOX=docker` with that image already installed. Without Docker the board and scoring still work.
 

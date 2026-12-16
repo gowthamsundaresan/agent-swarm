@@ -8,10 +8,11 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from pydantic import Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from . import sandbox
-from .config import Post, Reply, Strict, Text
+from .config import Post, Reply, Strict, Submit, SubmitFiles, Text
+from .problem import encode, invoke, validate_candidate
 from .store import Row, Store
 
 
@@ -35,7 +36,29 @@ class Run(Strict):
     command: str = Field(min_length=1, max_length=16000)
 
 
-TOOLS = {
+class Incumbent(Strict):
+    pass
+
+
+class Experiment(Strict):
+    trial: int = Field(gt=0)
+
+
+class Stage(Strict):
+    hypothesis: Text
+    candidate_json: str = Field(min_length=1, max_length=512 * 1024)
+
+
+TOOLS: dict[str, tuple[type[BaseModel], str]] = {
+    "get_incumbent": (Incumbent, "Read the best verified candidate and its result."),
+    "get_experiment": (
+        Experiment,
+        "Read one completed trial by its local trial number.",
+    ),
+    "submit_candidate": (
+        Stage,
+        "Stage one candidate as serialized JSON. Finish this turn with quiet to run the evaluation.",
+    ),
     "board_read": (
         Read,
         "Read new messages. Wait up to 15 seconds or fetch a thread using root and after.",
@@ -67,11 +90,42 @@ class Turn:
         self.tools = {
             n: spec
             for n, spec in TOOLS.items()
-            if n != "workspace_run" or (can_run and self.actor != "supervisor")
+            if (n != "workspace_run" or can_run)
+            and (
+                self.actor != "supervisor"
+                or n not in ("workspace_run", "submit_candidate")
+            )
         }
+        self.staged: Submit | None = None
+        self.extensions = {
+            "problem_" + name: tool
+            for name, tool in store.extensions.items()
+            if self.actor != "supervisor" or tool.allow_supervisor
+        }
+        for name, tool in self.extensions.items():
+            self.tools[name] = (tool.arguments, tool.description)
         self.lock = asyncio.Lock()
         self.pending: set[asyncio.Task[None]] = set()
         self.calls = 0
+
+    def from_files(self, action: SubmitFiles) -> Submit:
+        if self.actor == "supervisor":
+            raise ValueError("Only workers submit")
+        saved = json.loads(self.store.workspace(self.actor, self.lease))
+        if (
+            len(set(action.files)) != len(action.files)
+            or not set(action.files) <= saved.keys()
+        ):
+            raise ValueError("Select distinct, saved workspace files")
+        # No host paths are resolved. Snapshot only this worker’s stored text.
+        return Submit(
+            kind="submit",
+            hypothesis=action.hypothesis,
+            candidate={
+                "parameters": json.loads(action.parameters_json),
+                "files": {name: saved[name] for name in action.files},
+            },
+        )
 
     def inbox(self) -> list[Row]:
         messages = self.store.inbox(self.actor, self.lease, self.seen)
@@ -85,9 +139,28 @@ class Turn:
             self.calls += 1
             if name not in self.tools or self.calls > 32:
                 raise ValueError("Tool unavailable")
-            action = self.tools[name][0].model_validate(args)
+            action = self.tools[name][0].model_validate(args, strict=True)
             data: Row = {}
-            if isinstance(action, Read):
+            if name in self.extensions:
+                try:
+                    async with asyncio.timeout(25):
+                        output = await invoke(self.extensions[name].run, action)
+                        data["result"] = json.loads(encode(output, 65536))
+                except Exception:
+                    raise ValueError("Problem tool failed") from None
+            elif isinstance(action, (Incumbent, Experiment)):
+                trial = action.trial if isinstance(action, Experiment) else None
+                data = self.store.experiment(self.actor, self.lease, trial)
+            elif isinstance(action, Stage):
+                if self.staged is not None:
+                    raise ValueError("Only one submission per turn")
+                candidate = json.loads(action.candidate_json)
+                validate_candidate(self.store.problem, encode(candidate))
+                self.staged = Submit(
+                    kind="submit", hypothesis=action.hypothesis, candidate=candidate
+                )
+                data["staged"] = True
+            elif isinstance(action, Read):
                 if action.root:
                     data["thread"] = self.store.inbox(
                         self.actor, self.lease, action.after, action.root
@@ -107,7 +180,7 @@ class Turn:
                     Reply(kind="reply", parent=action.parent, text=action.text),
                     self.lease,
                 )
-            else:
+            elif isinstance(action, Run):
                 files = self.store.workspace(self.actor, self.lease)
                 self.store.record(
                     self.actor, self.lease, "Sandbox command · " + action.command[:500]
@@ -122,6 +195,8 @@ class Turn:
                     self.lease,
                     f"Sandbox exit {result.code} · {len(result.files)} files\n{result.output[:1500]}",
                 )
+            else:
+                raise ValueError("Unknown tool")
             self.store.record(self.actor, self.lease, f"Tool · {name}")
             return data | {"notifications": self.inbox()}
 
@@ -180,7 +255,7 @@ class Turn:
     async def endpoint(self) -> AsyncGenerator[Row]:
         with tempfile.TemporaryDirectory(prefix="as-", dir="/tmp") as directory:
             path = Path(directory) / "bridge.sock"
-            server = await asyncio.start_unix_server(self.handle, path)
+            server = await asyncio.start_unix_server(self.handle, path, limit=2**20)
             async with server:
                 try:
                     yield {

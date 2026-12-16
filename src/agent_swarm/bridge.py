@@ -11,7 +11,7 @@ def forward(path: str, request: dict[str, Any]) -> dict[str, Any]:
         sock.settimeout(35)
         sock.connect(path)
         sock.sendall(json.dumps(request).encode() + b"\n")
-        return dict(json.loads(sock.makefile("rb").readline(2**20)))
+        return dict(json.loads(sock.makefile("rb").readline(2**21)))
 
 
 def main(path: str) -> None:

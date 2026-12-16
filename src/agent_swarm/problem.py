@@ -1,11 +1,115 @@
-"""The CPU fixture evaluates data only. No submitted code runs on the controller."""
+"""Public contract for trusted, operator-installed optimization problems."""
 
+import asyncio
+import inspect
+import json
+import re
+from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from importlib.metadata import entry_points
-from random import Random
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
+
+from pydantic import BaseModel, JsonValue
+
+from .config import Post, Submit
+from .scheduling import Scheduling as Scheduling
+
+type Score = int | float | dict[str, JsonValue]
 
 
-class Problem(Protocol):
+def encode(value: object, limit: int = 512 * 1024) -> str:
+    """Canonical JSON, including the spacing used by pre-existing vector trials."""
+    data = json.dumps(value, sort_keys=True, allow_nan=False)
+    if len(data) > limit:
+        raise ValueError("JSON exceeds the size limit")
+    return data
+
+
+def checked_score(value: object) -> Score:
+    if type(value) not in (int, float, dict) or value == {}:
+        raise ValueError("Expected a numeric score or a nonempty metrics object")
+    if type(value) is int and not -(2**63) <= value < 2**63:
+        raise ValueError("Integer score outside SQLite range")
+    result = json.loads(encode(value, 4096))
+    if result != value:
+        raise ValueError("Metrics must round-trip through JSON")
+    return cast(Score, result)
+
+
+@dataclass(frozen=True)
+class Baseline:
+    """A trusted starting solution with its already verified result."""
+
+    candidate: JsonValue
+    score: Score
+
+
+@dataclass(frozen=True)
+class ProblemTool:
+    name: str
+    description: str
+    arguments: type[BaseModel]
+    run: Callable[..., object]
+    allow_supervisor: bool = False
+
+
+class Problem(ABC):
+    """Implement in a separate package. Only evaluate may be slow or asynchronous."""
+
+    version: str
+
+    @abstractmethod
+    def describe(self) -> str: ...
+
+    @abstractmethod
+    def baseline(self) -> Baseline: ...
+
+    @abstractmethod
+    def validate(self, candidate: JsonValue) -> None:
+        """Raise ValueError for invalid submissions."""
+
+    @abstractmethod
+    def evaluate(self, candidate: JsonValue) -> Score | Awaitable[Score]: ...
+
+    @abstractmethod
+    def compare(self, challenger: Score, incumbent: Score) -> bool:
+        """Return True only for a strict improvement."""
+
+    def tools(self) -> Iterable[ProblemTool]:
+        return ()
+
+    def solved(self, score: Score) -> bool:
+        return False
+
+
+def validate_candidate(problem: Problem, data: str) -> None:
+    if problem.validate(json.loads(data)) is not None:
+        raise ValueError("Validation must raise on failure and return None on success")
+
+
+def improves(problem: Problem, challenger: Score, incumbent: Score) -> bool:
+    """Reject ties and contradictory orderings before publishing anything."""
+    forward = problem.compare(challenger, incumbent)
+    if type(forward) is not bool:
+        raise ValueError("Comparison must return a boolean")
+    if forward and (
+        challenger == incumbent or problem.compare(incumbent, challenger) is not False
+    ):
+        raise ValueError("Comparison must define strict improvement")
+    return forward
+
+
+def checked_baseline(problem: Problem) -> tuple[str, Score]:
+    initial = problem.baseline()
+    data = encode(initial.candidate)
+    validate_candidate(problem, data)
+    result = checked_score(initial.score)
+    improves(problem, result, result)
+    return data, result
+
+
+class VectorProblem(Protocol):
     version: str
     instruction: str
     baseline: list[int]
@@ -13,48 +117,87 @@ class Problem(Protocol):
     def score(self, candidate: list[int]) -> int: ...
 
 
-class Scheduling:
-    version = "scheduling-v1"
-    costs = [15, 23, 9, 49, 32, 17, 41, 5, 28, 14, 33, 37, 18, 8, 24, 45, 7, 11, 13, 30]
-    baseline = [i % 4 for i in range(len(costs))]
-    # At least one machine carries the ceiling of the average load.
-    upper_bound = 1000 - (sum(costs) + 3) // 4
-    instruction = (
-        f"Assign jobs of costs {costs} to four machines. Submit one integer machine ID "
-        "0..3 per job, in original order. Maximize 1000 minus the largest machine load."
-    )
+class Legacy(Problem):
+    def __init__(self, source: VectorProblem):
+        self.source = source
+        self.version = source.version
 
-    def score(self, candidate: list[int]) -> int:
-        if len(candidate) != len(self.costs) or any(
-            type(i) is not int or i not in range(4) for i in candidate
+    def demo_action(
+        self, turn: int, actor: str, score: int, best: list[int]
+    ) -> Post | Submit:
+        if not isinstance(self.source, Scheduling):
+            raise ValueError("This problem has no scripted demo")
+        return self.source.demo_action(turn, actor, score, best)
+
+    def describe(self) -> str:
+        return self.source.instruction
+
+    def baseline(self) -> Baseline:
+        value = cast(JsonValue, self.source.baseline)
+        return Baseline(value, self.evaluate(value))
+
+    def validate(self, candidate: JsonValue) -> None:
+        if (
+            not isinstance(candidate, list)
+            or not 1 <= len(candidate) <= 4096
+            or any(type(i) is not int for i in candidate)
         ):
-            raise ValueError("Each job needs exactly one machine ID from 0 to 3")
-        loads = [0] * 4
-        for machine, cost in zip(candidate, self.costs, strict=True):
-            loads[machine] += cost
-        return 1000 - max(loads)
+            raise ValueError("Expected a nonempty integer vector")
 
-    def simulate(self, turn: int, best: list[int]) -> tuple[str, list[int]]:
-        rng = Random(turn)
-        if turn % 3:
-            solution = best.copy()
-            a, b = rng.sample(range(len(best)), 2)
-            solution[a], solution[b] = best[b], best[a]
-            return f"Swap jobs {a + 1} and {b + 1} to redistribute load", solution
-        loads = [0] * 4
-        solution = self.baseline.copy()
-        for i in rng.sample(range(len(best)), len(best)):
-            m = loads.index(min(loads))
-            solution[i] = m
-            loads[m] += self.costs[i]
-        return "Try a shuffled, least-loaded-first schedule", solution
+    def evaluate(self, candidate: JsonValue) -> int:
+        self.validate(candidate)
+        score = self.source.score(cast(list[int], candidate))
+        if type(score) is not int:
+            raise ValueError("Legacy evaluators must return integer points")
+        return score
+
+    def compare(self, challenger: Score, incumbent: Score) -> bool:
+        return cast(int, challenger) > cast(int, incumbent)
+
+    def solved(self, score: Score) -> bool:
+        bound = getattr(self.source, "upper_bound", None)
+        return bound is not None and cast(int, score) >= bound
+
+
+def adapt(problem: Problem | VectorProblem) -> Problem:
+    if isinstance(problem, Problem):
+        return problem
+    return Legacy(problem)
+
+
+def registered_tools(problem: Problem) -> dict[str, ProblemTool]:
+    tools: dict[str, ProblemTool] = {}
+    for tool in problem.tools():
+        if (
+            not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", tool.name)
+            or tool.name in tools
+            or not tool.description.strip()
+            or tool.arguments.model_config.get("extra") != "forbid"
+            or not callable(tool.run)
+        ):
+            raise ValueError("Invalid or duplicate problem tool")
+        tools[tool.name] = tool
+    if len(tools) > 32:
+        raise ValueError("At most 32 problem tools")
+    return tools
+
+
+async def invoke(fn: Callable[..., object], *args: object) -> Any:
+    """Keep synchronous extension code off the controller event loop."""
+    if inspect.iscoroutinefunction(fn):
+        return await fn(*args)
+    result = await asyncio.to_thread(fn, *args)
+    return await result if inspect.isawaitable(result) else result
 
 
 def resolve(name: str) -> Problem:
     """Only operator-installed packages can register trusted evaluators."""
     if name == "scheduling":
-        return Scheduling()
+        return Legacy(Scheduling())
     plugins = list(entry_points(group="agent_swarm.problems", name=name))
     if len(plugins) != 1:
         raise ValueError(f"Expected one installed evaluator for {name}")
-    return cast(Problem, plugins[0].load()())
+    problem = adapt(plugins[0].load()())
+    if not problem.version.strip() or not problem.describe().strip():
+        raise ValueError("Problem version and instructions are required")
+    return problem
