@@ -1,5 +1,3 @@
-"""Publish the durable promotion queue to a private, local solution ref."""
-
 import json
 import os
 import subprocess
@@ -102,7 +100,6 @@ def _publish(store: Store) -> None:
                     "UPDATE trials SET revision=? WHERE id=?", (rev, trial["trial"])
                 )
             prev = rev
-        # A crash after update-ref but before COMMIT replays the same batch.
         if git("for-each-ref", "--format=%(objectname)", ref) != prev:
             git("update-ref", ref, prev, expected or "0" * len(prev))
         reconcile()

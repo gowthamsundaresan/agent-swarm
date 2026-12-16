@@ -1,5 +1,3 @@
-"""Small newline-delimited MCP stdio adapter. The controller owns every tool and permission."""
-
 import json
 import socket
 import sys

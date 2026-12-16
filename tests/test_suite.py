@@ -1,5 +1,3 @@
-"""Rotation, restart safety and independent promotion without live model calls."""
-
 import asyncio
 import json
 import subprocess

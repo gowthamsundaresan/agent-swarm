@@ -1,5 +1,3 @@
-"""Read host and inherited Linux service limits without shell commands."""
-
 import asyncio
 import os
 import shutil
@@ -78,8 +76,6 @@ def telemetry(folder: Path) -> dict[str, Any]:
 
 
 class EvaluationPool:
-    """A smaller target drains naturally. Waiting jobs consume no evaluator slots."""
-
     def __init__(self, limits: Limits):
         self.limits = limits
         self.override: int | None = None

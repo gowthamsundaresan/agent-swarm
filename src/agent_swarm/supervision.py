@@ -1,5 +1,3 @@
-"""Supervisor-only reads and audited, transactional management commands."""
-
 import json
 import time
 from typing import Annotated, Literal
@@ -280,7 +278,6 @@ def decide(
 
 
 def capture(name: str, ref: str, result: Row) -> Row:
-    # Save the controller's observations, never a model-authored description of them.
     text = encode(result, 2**20)
     return dict(
         id=ref,

@@ -1,5 +1,3 @@
-"""One disposable, offline Linux container per command. Only bounded JSON crosses the boundary."""
-
 import asyncio
 import json
 import uuid
@@ -9,8 +7,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 IMAGE = "python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
 MAX_FILES = 256 * 1024
-# No bind mounts. Persist only simple, top-level UTF-8 files. Docker resource limits
-# and the controller's size checks apply even if the script changes the response.
 ENTRY = r"""
 import json,sys,subprocess,pathlib
 job=json.load(sys.stdin)

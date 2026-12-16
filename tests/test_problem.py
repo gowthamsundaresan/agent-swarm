@@ -1,5 +1,3 @@
-"""Contract checks use a separate objective with lower-is-better metrics."""
-
 import ast
 import asyncio
 import json
@@ -101,7 +99,6 @@ def test_out_of_order_commits_and_recovery(tmp_path):
         a, b = slow.claim(), other.claim()
         task = asyncio.create_task(submit(slow, a, {"boxes": 2}))
         await asyncio.wait_for(started.wait(), 1)
-        # Another controller can acquire the same ledger while grading is suspended.
         slow.act("operator", Post(text="still responsive"))
         await submit(other, b, {"boxes": 1})
         release.set()
@@ -351,7 +348,6 @@ def test_structured_provider_round_trip(tmp_path, monkeypatch, provider):
 
 
 def test_core_has_only_general_runtime_dependencies():
-    # A problem package belongs to the operator's environment and enters via discovery.
     domain_modules = {
         "inference_arena",
         "harbor",

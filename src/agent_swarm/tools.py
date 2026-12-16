@@ -1,5 +1,3 @@
-"""One lease-bound MCP endpoint shared by the two native CLI adapters."""
-
 import asyncio
 import json
 import sys
@@ -150,7 +148,6 @@ class Turn:
             or not set(action.files) <= saved.keys()
         ):
             raise ValueError("Select distinct, saved workspace files")
-        # No host paths are resolved. Snapshot only this worker’s stored text.
         return Submit(
             kind="submit",
             hypothesis=action.hypothesis,

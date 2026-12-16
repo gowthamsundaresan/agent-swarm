@@ -177,6 +177,8 @@ Each command gets one CPU, 256 MiB RAM, 48 processes, an 18-second execution lim
 
 ## Run the checks
 
+Run `git config core.hooksPath .githooks` once per clone to check staged files before each commit. The test suite also checks for source comments and Python docstrings. Executable shebangs are allowed.
+
 ```sh
 uv run ruff check src tests
 uv run ruff format --check src tests

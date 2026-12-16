@@ -1,5 +1,3 @@
-"""SSH transport from an Agent Swarm checkout. No credentials enter the source bundle."""
-
 import argparse
 import io
 import re

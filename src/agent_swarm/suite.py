@@ -1,5 +1,3 @@
-"""Independent objectives sharing one board, one team pool and one solution ref."""
-
 import hashlib
 import json
 import re
@@ -24,8 +22,6 @@ from .problem import (
 
 
 class Suite(Problem):
-    """Register as a normal problem. Workers see only their assigned child's interface."""
-
     def __init__(
         self, problems: dict[str, Problem], *, rotation_turns: int | None = None
     ):
@@ -128,7 +124,6 @@ class Suite(Problem):
     def assign(
         self, db: sqlite3.Connection, team: str, board: dict[str, dict[str, Any]]
     ) -> str | None:
-        """Reserve a problem for the team. Active turns retain their own problem."""
         eligible = [
             k
             for k, v in board.items()
@@ -166,7 +161,6 @@ class Suite(Problem):
                 k for k in eligible if not current or k != current[0]
             ] or eligible
 
-            # Spread initial teams. After a win, prefer opponents, then untouched tasks.
             def rank(k: str) -> tuple[int, int, int]:
                 unclaimed = int(board[k]["leader"] is None)
                 return (

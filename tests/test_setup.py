@@ -1,5 +1,3 @@
-"""Guided setup uses synthetic accounts and a local checkout. No network or logins."""
-
 import io
 import json
 import subprocess

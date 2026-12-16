@@ -1,5 +1,3 @@
-"""Run explicitly with an installed Chrome. Uses a fresh, CPU-only demo."""
-
 import socket
 import subprocess
 import sys

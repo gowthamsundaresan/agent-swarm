@@ -1,10 +1,9 @@
-"""One durable run per database. Every policy decision and its events commit together."""
-
 import asyncio
 import hashlib
 import json
 import os
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Generator
@@ -70,7 +69,6 @@ def rows(db: sqlite3.Connection, query: str, *args: Any) -> list[Row]:
 
 
 def pack_score(score: Score) -> int | str:
-    # Preserve the original INTEGER layout. A prefix prevents SQLite coercing floats.
     return score if type(score) is int else "json:" + encode(score)
 
 
@@ -97,7 +95,6 @@ def event(
 
 
 def signature(config: Config, problem: Problem, demo: bool) -> str:
-    # New optional limits must not change existing state signatures.
     absent = {k for k, v in config.limits.model_dump().items() if v is None}
     data = config.model_dump_json(exclude={"limits": absent})
     return hashlib.sha256(f"{data}:{problem.version}:{demo}".encode()).hexdigest()
@@ -120,6 +117,7 @@ class Store:
         self.instruction = problem.describe()
         self.extensions = registered_tools(problem)
         self._active: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._transactions = threading.RLock()
         self.pool = EvaluationPool(config.limits)
         self.run_id = str(path.resolve())
         domain = domain_root or (
@@ -194,7 +192,6 @@ class Store:
             ).fetchone()
             if restore_score(start[0]) != self.baseline or start[1] != initial_data:
                 raise ValueError("Baseline changed. Use a new problem version and run.")
-            # Only legacy vector databases predate the shared solution ledger.
             if isinstance(problem, Legacy):
                 latest = self.best(db)[0]
                 for prior in rows(
@@ -280,17 +277,18 @@ class Store:
 
     @contextmanager
     def transaction(self, write: bool = True) -> Generator[sqlite3.Connection]:
-        db = sqlite3.connect(self.path, isolation_level=None)
-        db.row_factory = sqlite3.Row
-        try:
-            db.execute(
-                "ATTACH DATABASE ? AS domain", (str(self.domain / "main.sqlite"),)
-            )
-            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            yield db
-            db.commit()
-        finally:
-            db.close()
+        with self._transactions:
+            db = sqlite3.connect(self.path, isolation_level=None)
+            db.row_factory = sqlite3.Row
+            try:
+                db.execute(
+                    "ATTACH DATABASE ? AS domain", (str(self.domain / "main.sqlite"),)
+                )
+                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                yield db
+                db.commit()
+            finally:
+                db.close()
 
     def add(self, team: Team, actor: str, db: sqlite3.Connection) -> None:
         self.config.check_team(team)
@@ -377,7 +375,6 @@ class Store:
         lease: int | None = None,
     ) -> None:
         if isinstance(action, Submit):
-            # Synchronous entry point for embedders. The live runtime awaits submit.
             if isinstance(self.problem, Legacy):
                 data = self.prepare(actor, lease, action)
                 if data is not None:
@@ -549,7 +546,6 @@ class Store:
         return data
 
     async def submit(self, actor: str, lease: int | None, action: Submit) -> None:
-        # Within a run, concurrent identical submissions share one evaluation.
         key = encode(action.candidate)
         if self.suite:
             with self.transaction(False) as db:
@@ -604,7 +600,6 @@ class Store:
                 ),
             )
             if promoted and task:
-                # Merge only this task into the latest main, even for overlapping trials.
                 assert isinstance(previous, dict) and isinstance(score, dict)
                 merged = checked_score(previous | score)
                 db.execute(

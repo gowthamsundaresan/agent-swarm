@@ -1,5 +1,3 @@
-"""Native, one-turn harness adapters. Never log raw event streams or credentials."""
-
 import asyncio
 import json
 import os
@@ -28,11 +26,8 @@ supervisor_actions = TypeAdapter(Quiet | Reply | Post)
 
 
 def output_schema(supervisor: bool) -> Row:
-    """Codex requires an object root and all properties marked required."""
     schema = (supervisor_actions if supervisor else worker_actions).json_schema()
     if not supervisor:
-        # Structured outputs require closed object schemas. Encode arbitrary JSON
-        # as a string on this wire only. Preserve the existing vector form.
         schema["$defs"].pop("JsonValue", None)
         schema["$defs"]["Submit"]["properties"]["candidate"] = {
             "anyOf": [
@@ -166,7 +161,6 @@ WORKER = (
 
 
 def prompt(config: Config, agent: Row, instruction: str, context: Row) -> str:
-    """Keep instructions stable across turns. Append changing observations once."""
     chief = agent["id"] == "supervisor"
     static = [PROTOCOL, SUPERVISOR if chief else WORKER]
     if not chief:

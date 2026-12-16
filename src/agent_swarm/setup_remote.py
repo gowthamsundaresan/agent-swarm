@@ -1,5 +1,3 @@
-"""Private SSH operations for the setup assistant. No native credentials cross SSH."""
-
 import asyncio
 import fcntl
 import io
@@ -156,7 +154,6 @@ def inspect_host(book: admin.Registry) -> Row:
 
 
 def install() -> Path:
-    """Build in a fresh release. The active service and previous plan stay intact."""
 
     release = Path(tempfile.mkdtemp(prefix="build-", dir=admin.BASE / "releases"))
     try:

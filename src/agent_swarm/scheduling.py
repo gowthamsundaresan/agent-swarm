@@ -1,5 +1,3 @@
-"""The built-in demo and its deterministic scheduling evaluator."""
-
 from random import Random
 
 from .config import Post, Submit
@@ -9,7 +7,6 @@ class Scheduling:
     version = "scheduling-v1"
     costs = [15, 23, 9, 49, 32, 17, 41, 5, 28, 14, 33, 37, 18, 8, 24, 45, 7, 11, 13, 30]
     baseline = [i % 4 for i in range(len(costs))]
-    # At least one machine carries the ceiling of the average load.
     upper_bound = 1000 - (sum(costs) + 3) // 4
     instruction = (
         f"Assign jobs of costs {costs} to four machines. Submit one integer machine ID "

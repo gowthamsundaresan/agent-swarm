@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import sqlite3
 import subprocess
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -67,13 +68,25 @@ class Runtime:
             else:
                 store.act(actor, action, lease)
         except Exception as exc:
-            # Do not publish validation inputs, CLI stderr or authentication diagnostics.
             error = f"{type(exc).__name__} · turn failed"
             logging.warning("%s: %s", actor, error)
         finally:
             store.finish(actor, lease, error, turn.seen if turn else agent["seen"])
 
     async def dispatch(self) -> None:
+        while True:
+            try:
+                await self._dispatch()
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", 0) & 255 not in (
+                    sqlite3.SQLITE_BUSY,
+                    sqlite3.SQLITE_LOCKED,
+                ):
+                    raise
+                logging.warning("Database busy. Retrying dispatch.")
+                await asyncio.sleep(1)
+
+    async def _dispatch(self) -> None:
         blocked = False
         while True:
             with self.store.transaction(False) as db:
@@ -85,8 +98,9 @@ class Runtime:
                 }
             for lease, task in list(self.tasks.items()):
                 if task.done():
-                    task.result()
                     del self.tasks[lease]
+                    if not task.cancelled():
+                        task.result()
                 elif lease not in valid:
                     task.cancel()
             try:

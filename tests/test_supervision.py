@@ -280,3 +280,39 @@ def test_delegation_events_only_record_the_request(tmp_path):
     assert (
         steps == ["Waiting for native subagents"] + ["Requested a native subagent"] * 2
     )
+
+
+def test_dispatch_recovers_after_contention_and_cancelled_workers(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+
+    from agent_swarm import runtime
+
+    store = make(tmp_path)
+    store.toggle(True)
+    monkeypatch.setattr(runtime.sandbox, "available", lambda: False)
+    controller = runtime.Runtime(store)
+    calls = []
+
+    def publish(store):
+        calls.append(True)
+        if len(calls) == 1:
+            busy = sqlite3.OperationalError("database is locked")
+            busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise busy
+
+    monkeypatch.setattr(runtime, "publish", publish)
+
+    async def verify():
+        cancelled = asyncio.create_task(asyncio.sleep(30))
+        cancelled.cancel()
+        await asyncio.gather(cancelled, return_exceptions=True)
+        controller.tasks[99] = cancelled
+        async with controller.running():
+            async with asyncio.timeout(4):
+                while len(calls) < 2:
+                    await asyncio.sleep(0.02)
+            assert not controller.tasks
+
+    asyncio.run(verify())

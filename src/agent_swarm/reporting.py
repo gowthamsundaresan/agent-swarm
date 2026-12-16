@@ -1,5 +1,3 @@
-"""One deterministic, presentation-only view of the published solution history."""
-
 import json
 import logging
 import time
@@ -15,8 +13,6 @@ if TYPE_CHECKING:
 
 
 class Presentation(BaseModel):
-    """Plain text supplied by an installed problem. No scripts or HTML."""
-
     model_config = ConfigDict(extra="forbid", frozen=True)
     title: str = Field(min_length=1, max_length=100)
     description: str = Field(min_length=1, max_length=2000)
@@ -147,7 +143,6 @@ def build_report(store: "Store", history: list[dict[str, Any]]) -> Report:
 
 
 def refresh(store: "Store") -> None:
-    """Read only committed revisions. Rebuild on restart and retry failed exports."""
     from .store import event, rows
 
     if time.monotonic() < store.retry_report_at:
@@ -172,7 +167,6 @@ def refresh(store: "Store") -> None:
         store.problem.write_report(report)
         store.retry_report_at = 0
     except Exception as exc:
-        # A broken third-party renderer cannot prevent evaluation or Git publication.
         if not store.retry_report_at:
             message = (
                 f"Report refresh failed ({type(exc).__name__}). Retrying in 30 seconds."

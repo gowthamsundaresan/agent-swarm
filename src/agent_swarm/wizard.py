@@ -1,5 +1,3 @@
-"""Guided setup from a checkout. Persistent state belongs to the selected host."""
-
 import argparse
 import hashlib
 import io

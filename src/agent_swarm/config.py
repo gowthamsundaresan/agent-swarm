@@ -1,5 +1,3 @@
-"""Deployment inputs. Only the operator can supply roles, models and resource limits."""
-
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -112,7 +110,6 @@ class Post(Strict):
 class Submit(Strict):
     kind: Literal["submit"]
     hypothesis: Text
-    # Preserve whitespace in source files and other string values.
     model_config = ConfigDict(str_strip_whitespace=False)
     candidate: JsonValue
 

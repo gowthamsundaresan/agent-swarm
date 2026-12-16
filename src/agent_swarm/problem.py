@@ -1,5 +1,3 @@
-"""Public contract for trusted, operator-installed optimization problems."""
-
 import asyncio
 import inspect
 import json
@@ -22,7 +20,6 @@ type Score = int | float | dict[str, JsonValue]
 
 
 def encode(value: object, limit: int = 512 * 1024) -> str:
-    """Canonical JSON, including the spacing used by pre-existing vector trials."""
     data = json.dumps(value, sort_keys=True, allow_nan=False)
     if len(data) > limit:
         raise ValueError("JSON exceeds the size limit")
@@ -42,8 +39,6 @@ def checked_score(value: object) -> Score:
 
 @dataclass(frozen=True)
 class Baseline:
-    """A trusted starting solution with its already verified result."""
-
     candidate: JsonValue
     score: Score
 
@@ -58,8 +53,6 @@ class ProblemTool:
 
 
 class Problem(ABC):
-    """Implement in a separate package. Keep validation, comparison and display methods fast and deterministic."""
-
     version: str
 
     @abstractmethod
@@ -70,14 +63,14 @@ class Problem(ABC):
 
     @abstractmethod
     def validate(self, candidate: JsonValue) -> None:
-        """Raise ValueError for invalid submissions."""
+        pass
 
     @abstractmethod
     def evaluate(self, candidate: JsonValue) -> Score | Awaitable[Score]: ...
 
     @abstractmethod
     def compare(self, challenger: Score, incumbent: Score) -> bool:
-        """Return True only for a strict improvement."""
+        pass
 
     def search_space_size(self) -> int | None:
         return None
@@ -104,7 +97,6 @@ class Problem(ABC):
         return "Updated candidate"
 
     def write_report(self, report: "Report") -> None:
-        """Optionally export a verified report after publication, outside the DB lock."""
         return None
 
     def tools(self) -> Iterable[ProblemTool]:
@@ -120,7 +112,6 @@ def validate_candidate(problem: Problem, data: str) -> None:
 
 
 def improves(problem: Problem, challenger: Score, incumbent: Score) -> bool:
-    """Reject ties and contradictory orderings before publishing anything."""
     forward = problem.compare(challenger, incumbent)
     if type(forward) is not bool:
         raise ValueError("Comparison must return a boolean")
@@ -214,7 +205,6 @@ def registered_tools(problem: Problem) -> dict[str, ProblemTool]:
 
 
 async def invoke(fn: Callable[..., object], *args: object) -> Any:
-    """Keep synchronous extension code off the controller event loop."""
     if inspect.iscoroutinefunction(fn):
         return await fn(*args)
     result = await asyncio.to_thread(fn, *args)
@@ -222,7 +212,6 @@ async def invoke(fn: Callable[..., object], *args: object) -> Any:
 
 
 def resolve(name: str) -> Problem:
-    """Only operator-installed packages can register trusted evaluators."""
     if name == "scheduling":
         return Legacy(Scheduling())
     plugins = list(entry_points(group="agent_swarm.problems", name=name))

@@ -1,5 +1,3 @@
-"""Remote half of 'swarm host'. Runs under the operator's unprivileged Linux user."""
-
 import argparse
 import fcntl
 import json

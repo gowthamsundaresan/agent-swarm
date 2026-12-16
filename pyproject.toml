@@ -20,6 +20,7 @@ dev = [
     "pyright",
     "playwright",
     "httpx2>=2.18.1",
+    "pygments>=2.19,<3",
 ]
 
 [tool.pyright]
