@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from .problem import Problem, Score, checked_score, encode
+from .regimes import Constraint, Frontier
 
 if TYPE_CHECKING:
     from .store import Store
@@ -57,6 +58,7 @@ class Standing(BaseModel, frozen=True):
     current_value: int | float | None
     lift: str | None
     team: str | None
+    constraints: tuple[Constraint, ...] = ()
 
 
 class Merge(BaseModel, frozen=True):
@@ -75,6 +77,7 @@ class Report(BaseModel, frozen=True):
     revision: str
     tasks: tuple[Standing, ...]
     merges: tuple[Merge, ...]
+    frontier: Frontier | None = None
 
 
 def build_report(store: "Store", history: list[dict[str, Any]]) -> Report:
@@ -119,6 +122,7 @@ def build_report(store: "Store", history: list[dict[str, Any]]) -> Report:
         )
         scores, candidates = updated, next_candidates
 
+    regimes = store.suite.regimes if store.suite else None
     tasks = tuple(
         Standing(
             key=k,
@@ -131,6 +135,7 @@ def build_report(store: "Store", history: list[dict[str, Any]]) -> Report:
             current_value=d.number(scores[k]),
             lift=d.lift(initial[k], scores[k]) if k in winners else None,
             team=winners.get(k),
+            constraints=regimes.constraints.get(k, ()) if regimes else (),
         )
         for k, d in displays.items()
     )
@@ -139,6 +144,9 @@ def build_report(store: "Store", history: list[dict[str, Any]]) -> Report:
         revision=history[-1]["revision"],
         tasks=tasks,
         merges=tuple(merges),
+        frontier=regimes.frontier({k: scores[k] for k in problems})
+        if regimes
+        else None,
     )
 
 

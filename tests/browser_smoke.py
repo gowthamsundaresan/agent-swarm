@@ -9,6 +9,51 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 
+def check_frontier(page):
+    from agent_swarm.regimes import Objective, Regimes
+
+    spec = Regimes(
+        objectives=(
+            Objective(field="cost", direction="min", unit="credits", label="Cost"),
+            Objective(field="output", direction="max", label="Output"),
+            Objective(field="quality", direction="max", label="Quality"),
+        )
+    )
+    frontier = spec.frontier(
+        {
+            "portable": dict(cost=3, output=8, quality=10),
+            "standard": dict(cost=7, output=16, quality=10),
+            "compact": dict(cost=5, output=6, quality=10),
+            "extended": dict(cost=9, output=22, quality=10),
+        }
+    )
+    page.evaluate(
+        """frontier => {
+        stream.close()
+        const tasks = frontier.points.map(({key}) => ({
+            key, title:key, description:'Test regime', metric:'Output', baseline:'0', current:'1',
+            constraints:[{name:'Cost',op:'<=',limit:12,unit:'credits'}]
+        }))
+        Object.assign(s, {demo:false, problems:{}, assignments:{}, report:{...s.report,tasks,frontier}})
+        page='Overview'
+        render()
+    }""",
+        frontier.model_dump(mode="json"),
+    )
+    expect(page.locator(".frontier .pill")).to_have_text("3 of 4 regimes")
+    expect(page.locator(".constraints").first).to_contain_text("Cost ≤ 12 credits")
+    page.locator('[data-regime="compact"]').click()
+    expect(page.locator(".regimeDetail")).to_contain_text("Dominated by portable")
+    page.locator("#frontierX").select_option("2")
+    page.locator("#frontierY").select_option("2")
+    expect(page.locator("#frontierX")).to_have_value("1")
+    expect(page.locator("#regime")).to_have_value("compact")
+    assert "NaN" not in page.locator(".frontier svg").inner_html()
+    assert page.locator("body").evaluate("el=>el.scrollWidth") <= 390
+    page.set_viewport_size({"width": 1440, "height": 975})
+    expect(page.locator(".frontier circle")).to_have_count(4)
+
+
 def smoke(url):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", headless=True)
@@ -56,6 +101,7 @@ def smoke(url):
         page.locator("[data-page=Experiments]").click()
         expect(page.locator("#view")).to_contain_text("Solution history")
         expect(page.locator(".mergeLog")).to_contain_text("Merge log")
+        check_frontier(page)
         assert not errors, errors
         browser.close()
 

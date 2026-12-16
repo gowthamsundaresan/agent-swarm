@@ -98,6 +98,38 @@ Each submission stays with the problem assigned when its turn began. A late resu
 
 Use `limits.turns: unlimited` to keep dispatching turns. Parallelism, timeouts, pause controls and repeated-failure stops still apply. Restart with the same configuration, problem versions and state directory to resume. Continuous operation can consume account quota even when scores stop improving.
 
+### Compare operating regimes
+
+When the same problem has several budgets, give each budget a suite entry. Each entry keeps its own baseline and winner. The following example assumes a `Packing` evaluator that maximizes the number of items packed within a weight limit.
+
+```python
+from agent_swarm.regimes import Constraint, Objective, Regimes
+from agent_swarm.suite import Suite
+
+def competition():
+    caps = {"portable": 2, "standard": 10, "freight": 50}
+    return Suite(
+        {name: Packing(max_kg=cap) for name, cap in caps.items()},
+        regimes=Regimes(
+            constraints={
+                name: (Constraint(name="Mass", op="<=", limit=cap, unit="kg"),)
+                for name, cap in caps.items()
+            },
+            objectives=(
+                Objective(field="mass", label="Mass", direction="min", unit="kg"),
+                Objective(field="items", label="Items packed", direction="max"),
+            ),
+            share_champions=True,
+        ),
+    )
+```
+
+All three settings are optional. Constraints describe the limits for agents and the dashboard. Enforce them in the evaluator. Use `validate` for cheap checks and reject violations that require measurement during `evaluate`. For the example above, both the baseline and evaluator return metrics such as `{"mass": 1.8, "items": 12}`. Only the local `compare` rule decides promotion. Changing the regime configuration changes the suite version.
+
+For a Pareto chart, declare at least two distinct numeric fields in comparable units. Use actual measurements for the axes. The dashboard compares the latest published champion in each regime, including unbeaten baselines. A point is dominated when another is at least as good in every objective and strictly better in one. Ties remain visible in the selector. Choosing different axes changes the view and preserves the comparison across all dimensions. The chart summarizes the observed champions and makes no claim about the full search space.
+
+Workers and the supervisor can discover `list_regimes` through tool search. Enable `share_champions` only for suites whose candidates can be shared. Workers use `inspect_champion` with a source name, then `stage_champion` with the source, returned token and a hypothesis. A changed candidate requires a fresh inspection. The normal submission path validates, deduplicates and evaluates the candidate on the worker’s assigned problem. The source score never transfers.
+
 ### Add a scored problem
 
 Install the problem package alongside Agent Swarm. Register its class in the package’s `pyproject.toml` and set `problem: shortest` in the swarm configuration. The class takes no constructor arguments.

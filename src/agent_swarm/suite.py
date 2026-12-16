@@ -19,11 +19,16 @@ from .problem import (
     registered_tools,
     validate_candidate,
 )
+from .regimes import Regimes
 
 
 class Suite(Problem):
     def __init__(
-        self, problems: dict[str, Problem], *, rotation_turns: int | None = None
+        self,
+        problems: dict[str, Problem],
+        *,
+        rotation_turns: int | None = None,
+        regimes: Regimes | None = None,
     ):
         if not 2 <= len(problems) <= 50 or (
             rotation_turns is not None and rotation_turns < 1
@@ -31,6 +36,9 @@ class Suite(Problem):
             raise ValueError("Supply 2–50 problems and a positive rotation interval")
         self.problems = dict(problems)
         self.rotation_turns = rotation_turns
+        self.regimes = regimes.model_copy(deep=True) if regimes else None
+        if self.regimes and not self.regimes.constraints.keys() <= self.problems.keys():
+            raise ValueError("Constraints refer to an unknown suite member")
         self.extensions = {k: registered_tools(p) for k, p in problems.items()}
         for name, child in problems.items():
             if (
@@ -41,11 +49,11 @@ class Suite(Problem):
             ):
                 raise ValueError("Invalid suite member")
         versions = [(key, p.version) for key, p in problems.items()]
+        identity: list[Any] = [versions, rotation_turns]
+        if self.regimes:
+            identity.append(self.regimes.model_dump(mode="json"))
         self.version = (
-            "suite-v1-"
-            + hashlib.sha256(encode([versions, rotation_turns]).encode()).hexdigest()[
-                :20
-            ]
+            "suite-v1-" + hashlib.sha256(encode(identity).encode()).hexdigest()[:20]
         )
 
     def describe(self) -> str:
@@ -56,6 +64,9 @@ class Suite(Problem):
 
     def baseline(self) -> Baseline:
         entries = {name: checked_baseline(p) for name, p in self.problems.items()}
+        if self.regimes:
+            for _, score in entries.values():
+                self.regimes.values(score)
         return Baseline(
             {k: json.loads(v[0]) for k, v in entries.items()},
             {k: v[1] for k, v in entries.items()},
@@ -75,7 +86,10 @@ class Suite(Problem):
         if not isinstance(candidate, dict) or len(candidate) != 1:
             raise ValueError("One problem per submission")
         key, value = next(iter(candidate.items()))
-        return {key: checked_score(await invoke(self.problems[key].evaluate, value))}
+        result = checked_score(await invoke(self.problems[key].evaluate, value))
+        if self.regimes:
+            self.regimes.values(result)
+        return {key: result}
 
     def compare(self, challenger: Score, incumbent: Score) -> bool:
         if (

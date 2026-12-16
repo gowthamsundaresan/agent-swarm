@@ -9,7 +9,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field, ValidationError
 
 from . import sandbox, supervision
-from .config import Post, Reply, Strict, Submit, SubmitFiles, Text
+from .config import Name, Post, Reply, Strict, Submit, SubmitFiles, Text
 from .problem import encode, invoke, validate_candidate
 from .store import Row, Store
 
@@ -71,6 +71,19 @@ class Experiment(Strict):
     trial: int = Field(gt=0)
 
 
+class Catalog(Strict):
+    offset: int = Field(default=0, ge=0)
+
+
+class Champion(Strict):
+    source: Name
+
+
+class Transfer(Champion):
+    token: str = Field(pattern=r"^[a-f0-9]{64}$")
+    hypothesis: str = Field(min_length=1, max_length=1900)
+
+
 class Stage(Strict):
     hypothesis: Text
     candidate_json: str = Field(min_length=1, max_length=512 * 1024)
@@ -127,6 +140,20 @@ class Turn:
         if self.actor == "supervisor":
             self.tools.update(supervision.TOOLS)
         self.problem, extensions = store.assigned_problem(self.actor, self.lease)
+        if store.suite and store.suite.regimes:
+            self.tools["list_regimes"] = (
+                Catalog,
+                "List regimes, constraints, objectives and current scores, five at a time.",
+            )
+            if store.suite.regimes.share_champions and self.actor != "supervisor":
+                self.tools["inspect_champion"] = (
+                    Champion,
+                    "Read another regime's current candidate and test compatibility with your assignment.",
+                )
+                self.tools["stage_champion"] = (
+                    Transfer,
+                    "Use the inspection token to stage a compatible candidate for fresh evaluation here. Finish quietly.",
+                )
         self.staged: Submit | None = None
         self.extensions = {
             "problem_" + name: tool
@@ -214,6 +241,27 @@ class Turn:
             elif isinstance(action, (Incumbent, Experiment)):
                 trial = action.trial if isinstance(action, Experiment) else None
                 data = self.store.experiment(self.actor, self.lease, trial)
+            elif isinstance(action, Catalog):
+                data = self.store.regime_catalog(self.actor, self.lease, action.offset)
+            elif isinstance(action, Champion):
+                data = self.store.champion(self.actor, self.lease, action.source)
+                if isinstance(action, Transfer):
+                    if self.staged is not None:
+                        raise ValueError("Only one submission per turn")
+                    if not data["compatible"] or data["token"] != action.token:
+                        return dict(
+                            staged=False,
+                            reason="Inspect the current champion and check compatibility",
+                            notifications=self.inbox(),
+                        )
+                    self.staged = Submit(
+                        kind="submit",
+                        hypothesis=f"From {action.source} · {action.hypothesis}",
+                        candidate=data["candidate"],
+                    )
+                    data = dict(
+                        staged=True, assignment=data["assignment"], source=action.source
+                    )
             elif isinstance(action, Stage):
                 if self.staged is not None:
                     raise ValueError("Only one submission per turn")

@@ -642,6 +642,61 @@ class Store:
     def solved(self, db: sqlite3.Connection) -> bool:
         return not self.demo and self.problem.solved(self.best(db)[0]) is True
 
+    def regime_catalog(self, actor: str, lease: int, offset: int) -> Row:
+        suite = self.suite
+        if not suite or not suite.regimes:
+            raise ValueError("Regimes are disabled")
+        with self.transaction(False) as db:
+            self.check_lease(db, actor, lease)
+            scores, _ = self.best(db)
+            board = suite.board(db, scores, self.run_id)
+            target = self.target(db, actor)
+        spec = suite.regimes
+        keys = list(board)[offset : offset + 5]
+        return dict(
+            assignment=target,
+            objectives=[o.model_dump() for o in spec.objectives],
+            regimes={
+                k: dict(
+                    **board[k],
+                    constraints=[c.model_dump() for c in spec.constraints.get(k, ())],
+                )
+                for k in keys
+            },
+            next_offset=offset + 5 if offset + 5 < len(board) else None,
+        )
+
+    def champion(self, actor: str, lease: int, source: str) -> Row:
+        suite = self.suite
+        if not suite or not suite.regimes or not suite.regimes.share_champions:
+            raise ValueError("Champion sharing is disabled")
+        with self.transaction(False) as db:
+            self.check_lease(db, actor, lease)
+            target = self.target(db, actor)
+            if not target or source == target or source not in suite.problems:
+                raise ValueError("Choose another regime")
+            scores, candidates = self.best(db)
+            assert isinstance(scores, dict)
+            candidate = candidates[source]
+            source_score = scores[source]
+        token = hashlib.sha256(
+            encode([suite.version, source, target, candidate]).encode()
+        ).hexdigest()
+        try:
+            validate_candidate(suite.problems[target], encode(candidate))
+        except ValueError:
+            compatible = False
+        else:
+            compatible = True
+        return dict(
+            source=source,
+            assignment=target,
+            source_score=source_score,
+            candidate=candidate,
+            compatible=compatible,
+            token=token,
+        )
+
     def experiment(self, actor: str, lease: int, trial: int | None = None) -> Row:
         with self.transaction(False) as db:
             self.check_lease(db, actor, lease)
@@ -763,6 +818,17 @@ class Store:
                 extra = dict(
                     assignment=task, problems=self.suite.board(db, score, self.run_id)
                 )
+                regimes = self.suite.regimes
+                if regimes:
+                    extra["regime_tools"] = ["list_regimes"]
+                    if task and regimes.share_champions:
+                        extra["regime_tools"].extend(
+                            ["inspect_champion", "stage_champion"]
+                        )
+                    if task and task in regimes.constraints:
+                        extra["constraints"] = [
+                            c.model_dump() for c in regimes.constraints[task]
+                        ]
             if actor == "supervisor":
                 extra["review_events"] = rows(
                     db,

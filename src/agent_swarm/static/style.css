@@ -844,3 +844,108 @@ details p {
 	overflow: auto;
 	margin: 12px 0 0;
 }
+
+.constraints {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 5px;
+	margin-top: 6px;
+}
+.constraints span {
+	font-size: 12px;
+	color: #bec9d6;
+	background: #21262c;
+	border-radius: 4px;
+	padding: 2px 6px;
+	white-space: nowrap;
+}
+.frontier {
+	margin-bottom: 16px;
+}
+.frontierBody {
+	display: grid;
+	grid-template-columns: minmax(0, 2fr) minmax(230px, 1fr);
+	gap: 20px;
+	padding: 0 20px 20px;
+}
+.frontierBody > div {
+	min-width: 0;
+}
+.axes {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 12px;
+}
+.frontier label {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--muted);
+	font-size: 12px;
+	margin: 0;
+}
+.frontier select {
+	width: 100%;
+	min-width: 0;
+	font-size: 13px;
+}
+.frontier svg {
+	width: 100%;
+	display: block;
+	margin: 6px auto;
+	max-width: 750px;
+}
+.frontier svg path {
+	stroke: #32383e;
+	stroke-dasharray: 4 4;
+}
+.frontier svg text {
+	fill: var(--muted);
+	font: 13px var(--mono);
+}
+.frontier circle {
+	cursor: pointer;
+}
+.regimeDetail {
+	border-left: 1px solid var(--stroke);
+	padding-left: 20px;
+	overflow-wrap: anywhere;
+}
+.regimeDetail label {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+}
+.regimeDetail p {
+	margin: 15px 0;
+}
+.reading {
+	display: flex;
+	justify-content: space-between;
+	border-top: 1px solid var(--stroke);
+	gap: 12px;
+	padding: 10px 0;
+}
+.reading b {
+	font: 14px var(--mono);
+	text-align: right;
+}
+@media (max-width: 950px) {
+	.frontierBody {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.regimeDetail {
+		border: 0;
+		padding: 0;
+	}
+}
+@media (max-width: 570px) {
+	.axes {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.frontierBody {
+		padding: 0 12px 12px;
+	}
+	.frontier svg text {
+		font-size: 17px;
+	}
+}

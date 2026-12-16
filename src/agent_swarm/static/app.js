@@ -196,10 +196,10 @@ function standings() {
 	return `<section class="panel table standings"><div class="panelHead"><h2>Verified results</h2><span class="pill">main · ${esc(s.report.revision.slice(0, 8))}</span></div>
 	<table><thead><tr><th>Problem</th><th>Assigned teams</th><th>Winning team</th><th>Metric</th><th>Baseline</th><th>Best</th><th>Lift</th></tr></thead><tbody>${list.map((task) => {
 		const assigned = teams().filter((t) => t.state === 'active' && (!s.problems || s.assignments[t.name] === task.key))
-		return `<tr><td><details data-id="problem-${esc(task.key)}"><summary>${esc(task.title)}${s.problems?.[task.key]?.solved ? ' · Solved' : ''}</summary><p class="muted">${esc(task.description)}</p></details></td>
+		return `<tr><td><details data-id="problem-${esc(task.key)}"><summary>${esc(task.title)}${s.problems?.[task.key]?.solved ? ' · Solved' : ''}</summary><p class="muted">${esc(task.description)}</p></details>${constraints(task)}</td>
 		<td>${assigned.map((t) => esc(t.name)).join(', ') || '—'}</td><td>${esc(task.team || '—')}</td><td class="muted">${esc(task.metric)}</td>
 		<td>${esc(task.baseline)}</td><td class="suiteScore">${esc(task.current)}</td><td class="green">${esc(task.lift || '—')}</td></tr>`
-	}).join('')}</tbody></table></section>`
+	}).join('')}</tbody></table></section>` + frontier(s.report)
 }
 function mergeLog() {
 	if (!s.report) return ''
@@ -323,7 +323,7 @@ function render() {
 		const targets = ['global', ...teams().map((t) => t.name), ...s.agents.map((a) => a.id)]
 		if (recipient.options.length !== targets.length)
 			recipient.innerHTML = options(targets, recipient.value)
-	} else if (!['chart', 'range', 'filter'].includes(document.activeElement.id)) {
+	} else if (!['chart', 'range', 'filter', 'frontierX', 'frontierY', 'regime'].includes(document.activeElement.id)) {
 		$('view').innerHTML =
 			page === 'Decisions'
 				? decisions()
@@ -442,11 +442,19 @@ document.addEventListener('change', (e) => {
 	if (el.id === 'range') range = Number(el.value)
 	else if (el.id === 'chart') chart = el.value
 	else if (el.id === 'filter') filter = el.value
+	else if (el.id === 'regime') selectedRegime = el.value
+	else if (el.id === 'frontierX' || el.id === 'frontierY') chooseAxis(el.id, Number(el.value))
 	else return
 	el.blur()
 	render()
 })
 document.addEventListener('click', async (e) => {
+	const point = e.target.closest('[data-regime]')
+	if (point) {
+		selectedRegime = point.dataset.regime
+		render()
+		return
+	}
 	const b = e.target.closest('button')
 	if (!b || !s) return
 	const d = b.dataset
