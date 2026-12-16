@@ -16,11 +16,16 @@ from .web import create_app
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["setup"]:
+        from .wizard import main as setup
+
+        setup(sys.argv[2:])
+        return
     if sys.argv[1:2] == ["host"]:
         host.main(sys.argv[2:])
         return
     parser = argparse.ArgumentParser(
-        epilog="For SSH deployment and accounts, run swarm host --help.",
+        epilog="For guided server setup, run swarm setup. For individual steps, run swarm host --help.",
         prog="swarm",
         description="Run one bounded swarm on this machine.",
     )

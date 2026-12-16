@@ -1,9 +1,9 @@
 name: Hetzner scheduling pilot
 limits: {teams: 2, agents: 4, parallel: 2, turns: 12, interval_seconds: 90}
 models:
-  terra: {harness: codex, profile: a, id: gpt-6.1-terra}
-  sol: {harness: codex, profile: a, id: gpt-6.1-sol}
-supervisor: sol
+  lead: {harness: codex, profile: a, id: gpt-6.3-astra}
+  worker: {harness: codex, profile: a, id: gpt-6.2-astra}
+supervisor: lead
 roles:
   Planner: Submit a balanced allocation using largest jobs first. Try alternate orderings in later turns.
   Optimizer: Submit a new allocation improving the current maximum load by swapping or moving jobs.
@@ -11,5 +11,5 @@ teams:
   - name: Atlas
     focus: Minimize the maximum load. Share evidence after testing an allocation.
     members:
-      - {role: Planner, model: terra}
-      - {role: Optimizer, model: sol}
+      - {role: Planner, model: lead}
+      - {role: Optimizer, model: worker}

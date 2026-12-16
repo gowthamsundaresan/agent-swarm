@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import chdir
 from pathlib import Path
 from typing import Literal, Self
 
@@ -17,7 +18,7 @@ from pydantic import Field
 
 from .config import Config, Limits, Member, Model, Name, Strict, Team
 from .host import parser
-from .problem import resolve
+from .problem import Problem, checked_baseline, registered_tools, resolve
 from .providers import check_subscription, environment
 from .store import signature
 
@@ -87,7 +88,8 @@ class Registry(Strict):
         model = Model(
             harness=harness,
             profile=profile,
-            id=model_id or ("sonnet" if harness == "claude" else "gpt-6.1-sol"),
+            id=model_id
+            or ("claude-opus-5-5" if harness == "claude" else "gpt-6.2-astra"),
         )
         label = key(model)
         old = self.accounts.get(label)
@@ -114,8 +116,6 @@ class Registry(Strict):
         account = Account(model=model, folder=str(folder.relative_to(HOME)))
         account.export()
         if not shutil.which(harness):
-            if existing:
-                raise ValueError(f"Install {harness} or use login without --existing")
             url, shell = INSTALLERS[harness]
             with tempfile.TemporaryDirectory() as tmp:
                 installer = Path(tmp) / "installer"
@@ -223,13 +223,29 @@ def point(link: Path, target: Path) -> None:
         staged.replace(link)
 
 
-def deploy(book: Registry, config: Config, run: str, dry_run: bool) -> None:
+def deploy(
+    book: Registry,
+    config: Config,
+    run: str,
+    dry_run: bool,
+    *,
+    problem: Problem | None = None,
+) -> None:
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}", run):
         raise ValueError(
             "Choose a run name with letters, digits, underscores or hyphens"
         )
-    problem = resolve(config.problem)
+    release = Path.cwd()
+    project = release / "problem"
     env = [f"SWARM_RUN={run}"]
+    if project.is_dir():
+        os.environ["SWARM_PROJECT_ROOT"] = str(project)
+        env.append(f"SWARM_PROJECT_ROOT={project}")
+    with chdir(project if project.is_dir() else release):
+        if problem is None:
+            problem = resolve(config.problem)
+        checked_baseline(problem)
+        registered_tools(problem)
     for name in sorted({key(m) for m in config.models.values()}):
         a = book.accounts[name]
         if not a.ready():
@@ -253,7 +269,6 @@ def deploy(book: Registry, config: Config, run: str, dry_run: bool) -> None:
     )
     if dry_run:
         return
-    release = Path.cwd()
     link = BASE / "current"
     previous = link.resolve() if link.is_symlink() else None
     files = {
@@ -261,6 +276,11 @@ def deploy(book: Registry, config: Config, run: str, dry_run: bool) -> None:
         CONFIG / "run.env": ("\n".join(env) + "\n").encode(),
         UNIT: (release / "deployment/agent-swarm.service").read_bytes(),
     }
+    if project.is_dir():
+        files[UNIT] = files[UNIT].replace(
+            b"WorkingDirectory=%h/.local/share/agent-swarm/current\n",
+            b"WorkingDirectory=%h/.local/share/agent-swarm/current/problem\n",
+        )
     backup = {path: path.read_bytes() if path.exists() else None for path in files}
     active = (
         subprocess.run(

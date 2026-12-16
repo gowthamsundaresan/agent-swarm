@@ -194,6 +194,44 @@ The optional browser smoke test uses an installed Google Chrome and starts a dis
 
 Run these commands from a clone on your laptop. Start with an SSH-accessible Linux VM, a dedicated non-root user, systemd user services, Git, curl and tar. Configure an SSH alias such as `my-runner` or use `user@host`. Agent Swarm does not create or bill for a VM.
 
+### Guided setup
+
+```sh
+uv run swarm setup my-runner
+```
+
+1. Check the detected CLI versions, server capacity and current service. Missing Claude Code or Codex installations are handled when you sign in to that provider.
+2. Reuse an existing subscription or add one with a short profile name. The assistant checks registered profiles and the standard `~/.claude` and `~/.codex` directories. It offers to register previously unknown logins. Where available, it shows the account email and plan. Choose the orchestrator account and model. You can change them later.
+3. Choose a local Git checkout or HTTPS clone URL. For private repositories, use an authenticated local checkout. The assistant shows the commit and any preparation command before transfer. Review the committed files for secrets. It sends a Git archive of that commit, including tracked files other than those marked `export-ignore`. Local edits and untracked files stay on your machine. Links and common credential filenames are rejected.
+4. Choose a configuration, review the accounts and run name, and approve installation only for trusted code. The evaluator, its build dependencies and any preparation command run under your server account. They can access that account’s files. The worker sandbox does not isolate installed evaluators.
+5. Review the tasks, team count, models and turn budget. **Save without starting** keeps the current service online. Choosing to start uses your subscriptions and replaces the current service. The previous run’s data stays on disk.
+
+Repeat the command to reuse the saved release, change accounts or open the active dashboard. To prepare a different commit, choose the repository again. You can supply the inputs directly and still review the plan.
+
+```sh
+uv run swarm setup my-runner --repo ../my-problem --config configs/league.yaml --run first
+```
+
+### What a problem repository needs
+
+Register a Python [scored problem](#add-a-scored-problem) in `pyproject.toml`. Setup checks the evaluator, baseline, comparison and tools. One registered evaluator can run without a YAML file. The assistant generates a one-worker team with a 12-turn budget. If the run name is missing, it uses the package or evaluator name. Missing `presentation()` metadata produces a dashboard tip. Raw scores and task instructions still work.
+
+The assistant looks for `swarm.yaml`, `swarm.yml` and YAML files under `configs/`. Model entries can omit `profile`. The assistant chooses the sole ready account for that provider or asks which one to use. The operator’s primary model coordinates the run.
+
+These optional settings in the problem’s `pyproject.toml` select the suggested configuration and a command that runs once per fresh installation.
+
+```toml
+[tool.agent-swarm]
+config = "configs/league.yaml"
+prepare = ["sh", "scripts/prepare.sh"]
+```
+
+The service starts in the uploaded repository with `SWARM_PROJECT_ROOT` pointing to it. A saved release keeps its own Python environment. The assistant remembers the last prepared plan on that host. It checks account readiness again before launch. Setup does not send test prompts to check individual model entitlements.
+
+### Individual commands
+
+For manual setup or a built-in scheduling pilot, use the following commands.
+
 ```sh
 uv run swarm host my-runner setup
 uv run swarm host my-runner login claude a
@@ -217,7 +255,7 @@ Use as many named profiles as needed. Names start with a lowercase letter and ma
 
 ```sh
 uv run swarm host my-runner login claude research --model sonnet
-uv run swarm host my-runner login codex experiments --model gpt-6.1-sol
+uv run swarm host my-runner login codex experiments --model gpt-6.2-astra
 uv run swarm host my-runner primary claude research --model opus
 ```
 

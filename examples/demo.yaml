@@ -8,8 +8,8 @@ limits:
 models:
   astra: {harness: codex, id: gpt-6.3-astra}
   sol: {harness: codex, id: gpt-6.2-sol}
-  opus: {harness: claude, id: claude-opus-4-6}
-  sonnet: {harness: claude, id: claude-sonnet-4-6}
+  opus: {harness: claude, id: claude-opus-5-5}
+  sonnet: {harness: claude, id: claude-sonnet-5-5}
 roles:
   Strategist: Explore new algorithms for balancing work.
   Optimizer: Improve the best known allocation with local search.

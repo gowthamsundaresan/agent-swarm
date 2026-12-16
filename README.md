@@ -66,7 +66,13 @@ uv run swarm run examples/subscription.yaml
 
 ## Run on a server
 
-The [Hetzner guide](docs/guide.md#deploy-to-hetzner) walks through connecting your Linux server, signing in to multiple accounts, choosing the supervisor’s account, and opening the dashboard over SSH.
+From this checkout, run the [setup assistant](docs/guide.md#deploy-to-hetzner) with your SSH alias or `user@hostname`.
+
+```sh
+uv run swarm setup my-runner
+```
+
+Setup checks the server, finds existing Claude Code and Codex logins, and lets you add accounts or change the orchestrator. Choose a trusted problem repository and review the teams and models. The default saves the plan without starting agents. Run the same command later to reuse it.
 
 **Keep the dashboard private.** Anyone who can reach it can control the swarm. Claude Code and Codex run as the host user. Optional [Docker containers](docs/guide.md#what-runs-on-your-machine) isolate worker shell commands.
 

@@ -32,18 +32,18 @@ def runner(tmp_path, monkeypatch):
 
 
 def test_arbitrary_accounts_primary_and_custom_allowlist(runner):
-    runner.register("claude", "a", "sonnet", None)
-    runner.register("codex", "a", "gpt-6.1-sol", None)
+    runner.register("claude", "a", "claude-sonnet-5-5", None)
+    runner.register("codex", "a", "gpt-6.2-astra", None)
     for i in range(10):
         runner.register("claude", f"extra{i}", "sonnet", None)
-    runner.designate("codex", "a", "gpt-6.1-terra")
+    runner.designate("codex", "a", "gpt-6.3-astra")
     stored = Registry.load()
     assert len(stored.accounts) == 12
     assert admin.BOOK.stat().st_mode & 0o077 == 0
     assert len({a.folder for a in stored.accounts.values()}) == 12
     cfg = stored.plan(None)
     assert len(cfg.models) == 13 and len(cfg.teams[0].members) == 2
-    assert cfg.models[cfg.supervisor].id == "gpt-6.1-terra"
+    assert cfg.models[cfg.supervisor].id == "gpt-6.3-astra"
     custom = Config.load(Path("deployment/mixed.yaml"))
     assert stored.plan(custom) == custom
     stored.designate("claude", "extra3", "opus")
@@ -151,3 +151,52 @@ def test_failed_rollout_restores_prior_service(runner, monkeypatch):
     assert (admin.BASE / "current").resolve() == old
     assert (admin.CONFIG / "run.yaml").read_text() == "previous"
     assert commands[-1] == ("start", "agent-swarm")
+
+
+@pytest.mark.parametrize("harness", ["codex", "claude"])
+def test_missing_cli_installs_only_selected_provider(runner, monkeypatch, harness):
+    monkeypatch.setattr(admin.shutil, "which", lambda name: None)
+    commands = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: commands.append(cmd))
+    runner.register(harness, "a", None, None)
+    url, shell = admin.INSTALLERS[harness]
+    assert len(commands) == 2
+    assert commands[0][:4] == ["curl", "-fsSL", url, "-o"]
+    assert commands[1] == [shell, commands[0][-1]]
+
+
+def test_problem_release_starts_in_uploaded_checkout(runner, monkeypatch):
+    from agent_swarm import setup_remote
+
+    runner.register("codex", "a", None, None)
+    runner.designate("codex", "a", None)
+    release = admin.BASE / "release"
+    (release / "problem").mkdir(parents=True)
+    (release / "deployment").mkdir()
+    (release / "deployment/agent-swarm.service").write_bytes(
+        Path("deployment/agent-swarm.service").read_bytes()
+    )
+    monkeypatch.chdir(release)
+    monkeypatch.delenv("SWARM_PROJECT_ROOT", raising=False)
+    cfg = runner.plan(None)
+    monkeypatch.setattr(
+        subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 3)
+    )
+    monkeypatch.setattr(admin, "state", lambda: {"config": cfg.model_dump()})
+    monkeypatch.setattr(Path, "is_socket", lambda path: True)
+    calls = []
+    monkeypatch.setattr(admin, "service", lambda *args: calls.append(args))
+    plan = dict(config=cfg.model_dump(), run="example", revision="def")
+    preview = setup_remote.review(runner, plan, "save")
+    assert not calls and not admin.UNIT.exists()
+    setup_remote.review(runner, plan | dict(approved=preview["config"]), "launch")
+    assert admin.BASE.joinpath("current").resolve() == release
+    assert (
+        "WorkingDirectory=%h/.local/share/agent-swarm/current/problem"
+        in admin.UNIT.read_text()
+    )
+    assert (
+        f"SWARM_PROJECT_ROOT={release}/problem"
+        in (admin.CONFIG / "run.env").read_text()
+    )
+    assert ("start", "agent-swarm") in calls
