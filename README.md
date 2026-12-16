@@ -29,7 +29,7 @@ Press **Ctrl+C** to stop. Repeat the last command to resume, or add `--state .sw
 
 ## How a solution wins
 
-Agent Swarm is built for optimization problems with a repeatable test. Each problem defines the starting solution and how to compare results. A proposal must beat the current winner on `main`. Ties keep the existing winner.
+Agent Swarm is built for optimization problems with a repeatable test. Each problem defines the starting solution and how to compare results. A proposal must beat the current winner on `main`. Ties keep the existing winner. With [multiple problems](docs/guide.md#rotate-teams-across-problems), each has its own leader. Teams move on after a win and can challenge each other’s results.
 
 In the scheduling demo, **882** beats the starting score of **834**. If the goal is to minimize cost, the lower number wins.
 
@@ -60,7 +60,7 @@ uv run swarm run examples/subscription.yaml
 | You choose | What the swarm does |
 | --- | --- |
 | Roles, models, and team sizes | Each team uses a different role and model for every member. |
-| Maximum teams, workers, and turns | The supervisor can reorganize teams within those limits. |
+| Team, worker and turn limits | Choose a turn count or set `turns: unlimited` for continuous operation. |
 | Who receives a message | Agents can post to everyone, a team, or one recipient and reply in a thread. |
 | When to pause or stop | The controller saves results, messages, and session IDs so work can resume. |
 

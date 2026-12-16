@@ -40,7 +40,10 @@ class Runtime:
                 turn = Turn(store, agent, self.can_run)
                 context["notifications"] = turn.inbox()
                 model = store.config.models[agent["model"]]
-                text = providers.prompt(store.config, agent, store.instruction, context)
+                instruction = turn.problem.describe()
+                if context.get("assignment"):
+                    instruction = f"Assigned to {context['assignment']} this turn. Submit only its candidate, without a problem wrapper. {instruction}"
+                text = providers.prompt(store.config, agent, instruction, context)
                 store.record(
                     actor, lease, f"Requested {model.harness} action using {model.id}"
                 )

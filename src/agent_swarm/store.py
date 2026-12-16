@@ -17,6 +17,7 @@ from .config import Config, Manage, Member, Post, Quiet, Reply, Spawn, Submit, T
 from .problem import (
     Legacy,
     Problem,
+    ProblemTool,
     Score,
     VectorProblem,
     checked_baseline,
@@ -28,6 +29,7 @@ from .problem import (
     validate_candidate,
 )
 from .problem import adapt as adapt_problem
+from .suite import Suite
 
 Row = dict[str, Any]
 SCHEMA = """
@@ -104,6 +106,7 @@ class Store:
     ):
         problem = adapt_problem(problem)
         self.path, self.config, self.problem, self.demo = path, config, problem, demo
+        self.suite = problem if isinstance(problem, Suite) else None
         self.instruction = problem.describe()
         self.extensions = registered_tools(problem)
         self._active: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -125,6 +128,19 @@ class Store:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     db.execute(stmt)
+            if self.suite:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS domain.leaders(task TEXT PRIMARY KEY, actor TEXT, source TEXT)"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS assignments(team TEXT PRIMARY KEY, task TEXT, turns INTEGER)"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS visits(team TEXT, task TEXT, lease INTEGER, PRIMARY KEY(team,task))"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS targets(actor TEXT PRIMARY KEY, task TEXT)"
+                )
             current = db.execute("SELECT signature FROM run").fetchone()
             if current:
                 if current[0] != expected:
@@ -442,6 +458,25 @@ class Store:
         ).fetchone()
         return restore_score(row[0]), json.loads(row[1])
 
+    def target(self, db: sqlite3.Connection, actor: str) -> str | None:
+        if not self.suite or actor in ("supervisor", "operator"):
+            return None
+        row = db.execute("SELECT task FROM targets WHERE actor=?", (actor,)).fetchone()
+        if not row:
+            raise ValueError("No assigned problem")
+        return str(row[0])
+
+    def assigned_problem(
+        self, actor: str, lease: int
+    ) -> tuple[Problem, dict[str, ProblemTool]]:
+        if self.suite and actor != "supervisor":
+            with self.transaction(False) as db:
+                self.check_lease(db, actor, lease)
+                key = self.target(db, actor)
+                assert key
+                return self.suite.problems[key], self.suite.extensions[key]
+        return self.problem, self.extensions
+
     def duplicate(self, db: sqlite3.Connection, actor: str, data: str) -> bool:
         prior = db.execute(
             "SELECT id FROM trials WHERE candidate=?", (data,)
@@ -453,9 +488,10 @@ class Store:
     def prepare(self, actor: str, lease: int | None, action: Submit) -> str | None:
         if actor in ("supervisor", "operator"):
             raise ValueError("Only workers submit")
-        data = encode(action.candidate)
         with self.transaction() as db:
             self.check_lease(db, actor, lease)
+            task = self.target(db, actor)
+            data = encode({task: action.candidate} if task else action.candidate)
             if self.duplicate(db, actor, data):
                 return None
         validate_candidate(self.problem, data)
@@ -464,6 +500,10 @@ class Store:
     async def submit(self, actor: str, lease: int | None, action: Submit) -> None:
         # Within a run, concurrent identical submissions share one evaluation.
         key = encode(action.candidate)
+        if self.suite:
+            with self.transaction(False) as db:
+                self.check_lease(db, actor, lease)
+                key = encode([self.target(db, actor), action.candidate])
         lock = self._active.setdefault(key, asyncio.Lock())
         async with lock:
             data = self.prepare(actor, lease, action)
@@ -489,8 +529,16 @@ class Store:
             self.check_lease(db, actor, lease)
             if self.duplicate(db, actor, data):
                 return
-            previous, _ = self.best(db)
-            promoted = improves(self.problem, score, previous)
+            previous, incumbent = self.best(db)
+            task = self.target(db, actor)
+            if task:
+                assert isinstance(previous, dict) and isinstance(score, dict)
+                if set(score) != {task} or set(json.loads(data)) != {task}:
+                    raise ValueError("Wrong problem for this turn")
+                compared: Score = {task: previous[task]}
+            else:
+                compared = previous
+            promoted = improves(self.problem, score, compared)
             result = db.execute(
                 "INSERT INTO trials VALUES(NULL,?,?,?,?,?,?,?,NULL)",
                 (
@@ -499,11 +547,35 @@ class Store:
                     action.hypothesis,
                     data,
                     pack_score(score),
-                    pack_score(previous),
+                    pack_score(compared),
                     promoted,
                 ),
             )
-            if promoted:
+            if promoted and task:
+                # Merge only this task into the latest main, even for overlapping trials.
+                assert isinstance(previous, dict) and isinstance(score, dict)
+                merged = checked_score(previous | score)
+                db.execute(
+                    """INSERT INTO domain.winners(source,trial,at,actor,score,candidate)
+                    VALUES(?,?,?,?,?,?)""",
+                    (
+                        self.run_id,
+                        result.lastrowid,
+                        time.time(),
+                        actor,
+                        pack_score(merged),
+                        encode(incumbent | json.loads(data)),
+                    ),
+                )
+                db.execute(
+                    "INSERT OR REPLACE INTO domain.leaders VALUES(?,?,?)",
+                    (task, actor, self.run_id),
+                )
+                db.execute(
+                    "DELETE FROM assignments WHERE team=? AND task=?",
+                    (actor.split("/")[0], task),
+                )
+            elif promoted:
                 self.enqueue(db, result.lastrowid)
             event(
                 db,
@@ -520,6 +592,12 @@ class Store:
             self.check_lease(db, actor, lease)
             if trial is None:
                 score, candidate = self.best(db)
+                task = self.target(db, actor)
+                if task:
+                    assert isinstance(score, dict)
+                    return dict(
+                        problem=task, score=score[task], candidate=candidate[task]
+                    )
                 return dict(score=score, candidate=candidate)
             records = rows(db, "SELECT * FROM trials WHERE id=?", trial)
             if not records:
@@ -535,29 +613,55 @@ class Store:
             ).fetchone()[0]
             if (
                 run["paused"]
-                or run["turns"] >= limits.turns
+                or (limits.turns != "unlimited" and run["turns"] >= limits.turns)
                 or active >= limits.parallel
             ):
                 return None
-            agent = db.execute(
+            available = db.execute(
                 """SELECT a.*, t.focus,s.native,s.identity,s.seen FROM agents a JOIN sessions s ON a.id=s.actor LEFT JOIN teams t ON a.team=t.name
                 WHERE (state='active' OR team IS NULL) AND lease IS NULL AND due<=? AND failures<3
                 AND (?=0 OR (a.id='supervisor' AND NOT EXISTS (
                     SELECT 1 FROM events WHERE actor='supervisor' AND kind='finished'
                     AND seq>(SELECT coalesce(max(seq),0) FROM events WHERE kind='promoted')
                 )))
-                ORDER BY due, a.rowid LIMIT 1""",
+                ORDER BY due, a.rowid""",
                 (time.time(), self.solved(db)),
-            ).fetchone()
-            if not agent:
-                return None
+            ).fetchall()
             lease = run["turns"] + 1
+            task = None
+            board = (
+                self.suite.board(db, self.best(db)[0], self.run_id)
+                if self.suite and available
+                else {}
+            )
+            for agent in available:
+                if not self.suite or not agent["team"]:
+                    break
+                team = agent["team"]
+                task = self.suite.assign(db, team, board)
+                if task:
+                    db.execute(
+                        "INSERT OR REPLACE INTO targets VALUES(?,?)",
+                        (agent["id"], task),
+                    )
+                    db.execute(
+                        "INSERT OR REPLACE INTO visits VALUES(?,?,?)",
+                        (team, task, lease),
+                    )
+                    break
+            else:
+                return None
             db.execute("UPDATE run SET turns=?", (lease,))
             db.execute(
                 "UPDATE agents SET lease=?,turns=turns+1 WHERE id=?",
                 (lease, agent["id"]),
             )
-            event(db, agent["id"], "started", f"Started turn {lease}")
+            event(
+                db,
+                agent["id"],
+                "started",
+                f"Started turn {lease}" + (f" · {task}" if task else ""),
+            )
             return dict(agent) | {"lease": lease}
 
     def finish(self, actor: str, lease: int, error: str = "", seen: int = 0) -> None:
@@ -585,7 +689,18 @@ class Store:
     def context(self, actor: str) -> Row:
         with self.transaction(False) as db:
             score, candidate = self.best(db)
+            task = self.target(db, actor)
+            extra: Row = {}
+            if self.suite:
+                extra = dict(
+                    assignment=task, problems=self.suite.board(db, score, self.run_id)
+                )
+            if task:
+                assert isinstance(score, dict)
+                score, candidate = checked_score(score[task]), candidate[task]
+            limit = self.config.limits.turns
             return dict(
+                **extra,
                 solved=self.solved(db),
                 score=score,
                 candidate=candidate,
@@ -607,7 +722,10 @@ class Store:
                 ),
                 experiments=rows(
                     db,
-                    "SELECT id,actor,hypothesis,score FROM trials ORDER BY id DESC LIMIT 10",
+                    "SELECT id,actor,hypothesis,score FROM trials "
+                    + ("WHERE json_type(candidate, ?) IS NOT NULL " if task else "")
+                    + "ORDER BY id DESC LIMIT 10",
+                    *([f'$."{task}"'] if task else []),
                 ),
                 operator_messages=rows(
                     db,
@@ -616,8 +734,9 @@ class Store:
                     actor,
                     actor.split("/")[0],
                 ),
-                remaining=self.config.limits.turns
-                - db.execute("SELECT turns FROM run").fetchone()[0],
+                remaining=limit
+                if limit == "unlimited"
+                else limit - db.execute("SELECT turns FROM run").fetchone()[0],
             )
 
     def snapshot(self) -> Row:
@@ -633,7 +752,14 @@ class Store:
                 completed_at = db.execute(
                     "SELECT max(at) FROM events WHERE kind IN ('finished','error')"
                 ).fetchone()[0]
+            extra: Row = {}
+            if self.suite:
+                extra = dict(
+                    problems=self.suite.board(db, self.best(db)[0], self.run_id),
+                    assignments=dict(db.execute("SELECT team,task FROM assignments")),
+                )
             return dict(
+                **extra,
                 completed_at=completed_at,
                 run=rows(db, "SELECT started,paused,turns FROM run")[0],
                 config=self.config.model_dump(),

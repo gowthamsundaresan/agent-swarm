@@ -809,3 +809,5 @@ details p {
 .value.metrics small {
     display: block;
 }
+
+.suiteScore { max-width: 32rem; overflow-wrap: anywhere; white-space: normal; }

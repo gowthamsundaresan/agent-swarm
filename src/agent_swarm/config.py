@@ -43,7 +43,7 @@ class Team(Strict):
 class Limits(Strict):
     teams: int = Field(ge=1, le=50)
     agents: int = Field(ge=1, le=100)
-    turns: int = Field(ge=1, le=100000)
+    turns: Annotated[int, Field(ge=1, le=100000)] | Literal["unlimited"]
     parallel: int = Field(default=2, ge=1, le=20)
     timeout_seconds: int = Field(default=120, ge=5, le=1800)
     evaluation_timeout_seconds: int | None = Field(default=None, ge=1, le=86400)

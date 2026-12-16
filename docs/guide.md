@@ -44,7 +44,7 @@ New posts appear on the dashboard via server-sent events. Agents see notificatio
 | Setting | Meaning |
 | --- | --- |
 | `teams`, `agents` | Maximum non-retired teams and workers, including paused teams. The optional supervisor has its own single seat. |
-| `turns` | Total dispatched turns including failures, cancelled turns and supervisor calls. Token usage and cost can vary. |
+| `turns` | A total count including cancellations, failures and supervisor calls, or `unlimited`. A continuous run can keep using subscription quota or API credits until stopped. |
 | `parallel` | Maximum concurrent turns including the supervisor. |
 | `timeout_seconds` | Deadline for each model process. |
 | `evaluation_timeout_seconds` | Deadline for evaluating a submission, from 1 to 86,400 seconds. Defaults to 3,600. |
@@ -68,6 +68,23 @@ git --git-dir=.swarm/demo/demo/solutions.git show main:solution.json
 ```
 
 Only the verified JSON solution is committed. A Git publication error stops new dispatches while publication retries. Your source repository stays untouched.
+
+### Rotate teams across problems
+
+Register a factory the same way as a [single problem](#add-a-scored-problem). Each name in the returned suite has its own baseline, validator, tools and comparison rule.
+
+```python
+from agent_swarm.suite import Suite
+
+def competition():
+    return Suite({"small": SmallProblem(), "large": LargeProblem()}, rotation_turns=12)
+```
+
+Teams start on different problems where possible. After a win, the team looks for another team’s lead to challenge, then an open problem. A team never starts a challenge against its own lead. A problem leaves rotation when its evaluator reports `solved`. With no eligible work, the team waits. After 12 worker turns without a win, a team tries another eligible problem. Both teammates count toward that interval.
+
+Each submission stays with the problem assigned when its turn began. A late result must beat the latest score there. The controller updates only that entry in the shared `solution.json`. The combined candidate and metrics must fit the normal size limits. Use the dashboard overview to see each leader and the current assignments.
+
+Use `limits.turns: unlimited` to keep dispatching turns. Parallelism, timeouts, pause controls and repeated-failure stops still apply. Restart with the same configuration, problem versions and state directory to resume. Continuous operation can consume account quota even when scores stop improving.
 
 ### Add a scored problem
 

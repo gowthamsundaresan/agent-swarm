@@ -74,7 +74,7 @@ async function control(action) {
 	await refresh()
 }
 function live() {
-	const done = s && s.run.turns >= s.config.limits.turns && !s.agents.some((a) => a.lease)
+	const done = s && s.config.limits.turns !== 'unlimited' && s.run.turns >= s.config.limits.turns && !s.agents.some((a) => a.lease)
 	const status = !online
 		? 'Offline'
 		: s?.run.paused
@@ -94,7 +94,9 @@ function stats() {
 		['Agents', all.length, busy + ' working', 'Agent'],
 		['Teams', teams().length, 'of ' + s.config.limits.teams + ' allowed', 'Teams'],
 		['Experiments', s.totals.trials, s.totals.promotions + ' promoted', 'Experiments'],
-		['Best score', metricValue(s.score), typeof s.score === 'number' && typeof s.baseline === 'number' ? (s.score - s.baseline).toLocaleString('en-US', { signDisplay: 'always', maximumSignificantDigits: 5 }) + ' vs baseline' : (s.champion.ordinal ? 'Improved on baseline' : 'Baseline'), 'Trophy']
+		s.problems
+			? ['Improved', Object.values(s.problems).filter((p) => p.leader).length, 'of ' + Object.keys(s.problems).length + ' problems', 'Trophy']
+			: ['Best score', metricValue(s.score), typeof s.score === 'number' && typeof s.baseline === 'number' ? (s.score - s.baseline).toLocaleString('en-US', { signDisplay: 'always', maximumSignificantDigits: 5 }) + ' vs baseline' : (s.champion.ordinal ? 'Improved on baseline' : 'Baseline'), 'Trophy']
 	]
 	return `<div class="cards">${entries.map(([key, n, hint, glyph]) => `<div class="panel stat"><div class="metric">${key}${icon(glyph)}</div><div class="value${key === 'Best score' && typeof s.score === 'object' ? ' metrics' : ''}">${n}<small class="${key === 'Best score' ? 'green' : ''}">${hint}</small></div></div>`).join('')}</div>`
 }
@@ -159,7 +161,7 @@ function teamCards(all = false) {
 				(t) => `<section class="team panel" style="--accent:${accent(t.name)}">
  <div class="panelHead"><div class="identity"><div class="emblem">${icon(['Atlas', 'Nova', 'Orbit'][s.teams.indexOf(t) % 3], 20)}</div><h2>${t.name}</h2></div>
  <button class="plain" data-team="${t.name}" aria-label="Open ${t.name}">${t.state === 'active' ? members(t.name).length : t.state} ${icon('Arrow', 15)}</button></div>
- <p class="muted">${esc(t.focus)}</p>${members(t.name).map(agent).join('')}</section>`
+ <p class="muted">${s.assignments?.[t.name] ? '<b>' + esc(s.assignments[t.name]) + '</b> · ' : ''}${esc(t.focus)}</p>${members(t.name).map(agent).join('')}</section>`
 			)
 			.join('') || empty('No active teams')
 	}</div>`
@@ -184,9 +186,16 @@ function events(list) {
 			.join('') || empty('No events yet')
 	)
 }
+function standings() {
+	if (!s.problems) return ''
+	return `<section class="panel table section"><table><thead><tr><th>Problem</th><th>Leader</th><th>Assigned teams</th><th>Best score</th></tr></thead><tbody>${Object.entries(s.problems).map(([name, p]) => {
+		const assigned = teams().filter((t) => t.state === 'active' && s.assignments[t.name] === name)
+		return `<tr><td><strong>${esc(name)}</strong>${p.solved ? ' · Solved' : ''}</td><td>${esc(p.leader || 'Baseline')}</td><td>${assigned.map((t) => esc(t.name)).join(', ') || '—'}</td><td class="suiteScore">${metricValue(p.score)}</td></tr>`
+	}).join('')}</tbody></table></section>`
+}
 function overview() {
 	return (
-		stats() +
+		stats() + standings() +
 		`<div class="split"><div class="left">${supervisorCard()}${timeline()}<div class="section row"><h2>Teams</h2><button class="plain" data-page="Teams">View all ${icon('Arrow', 15)}</button></div>${teamCards()}</div>
  <section class="panel feed"><div class="panelHead"><h2>Live activity</h2><button class="plain" data-page="Activity">View all ${icon('Arrow', 15)}</button></div><div class="list" id="recent">${events(s.events.filter((e) => !['finished', 'step'].includes(e.kind)).slice(0, 25))}</div></section></div>`
 	)
@@ -273,8 +282,9 @@ function render() {
 	document
 		.querySelectorAll('aside button')
 		.forEach((b) => b.classList.toggle('active', b.dataset.page === page))
-	$('budget').innerHTML =
-		`<div class="row">Turn budget ${icon('Clock', 15)}</div><div class="track"><div style="width:${(100 * s.run.turns) / s.config.limits.turns}%"></div></div><span class="mono">${s.run.turns} / ${s.config.limits.turns}</span>`
+	$('budget').innerHTML = s.config.limits.turns === 'unlimited'
+		? `<div class="row">Continuous run ${icon('Clock', 15)}</div><span class="mono">${s.run.turns.toLocaleString()} turns</span>`
+		: `<div class="row">Turn budget ${icon('Clock', 15)}</div><div class="track"><div style="width:${(100 * s.run.turns) / s.config.limits.turns}%"></div></div><span class="mono">${s.run.turns} / ${s.config.limits.turns}</span>`
 	const scroll = $('recent')?.scrollTop || 0
 	const open = Array.from(document.querySelectorAll('details[open]')).map((d) => d.dataset.id)
 	if (page === 'Board' && $('send')) {

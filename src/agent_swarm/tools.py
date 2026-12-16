@@ -96,10 +96,11 @@ class Turn:
                 or n not in ("workspace_run", "submit_candidate")
             )
         }
+        self.problem, extensions = store.assigned_problem(self.actor, self.lease)
         self.staged: Submit | None = None
         self.extensions = {
             "problem_" + name: tool
-            for name, tool in store.extensions.items()
+            for name, tool in extensions.items()
             if self.actor != "supervisor" or tool.allow_supervisor
         }
         for name, tool in self.extensions.items():
@@ -155,7 +156,7 @@ class Turn:
                 if self.staged is not None:
                     raise ValueError("Only one submission per turn")
                 candidate = json.loads(action.candidate_json)
-                validate_candidate(self.store.problem, encode(candidate))
+                validate_candidate(self.problem, encode(candidate))
                 self.staged = Submit(
                     kind="submit", hypothesis=action.hypothesis, candidate=candidate
                 )
