@@ -60,6 +60,7 @@ def create_app(store: Store) -> FastAPI:
                         db.execute("""SELECT (SELECT MAX(seq) FROM events),
                         (SELECT MAX(id) FROM trials WHERE revision IS NOT NULL), (SELECT max(ordinal) FROM domain.winners WHERE revision IS NOT NULL)""").fetchone()
                     )
+                current += (store.report.revision if store.report else None,)
                 if current != last:
                     yield "data: refresh\n\n"
                     last = current

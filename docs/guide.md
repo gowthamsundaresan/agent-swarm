@@ -69,7 +69,7 @@ git --git-dir=.swarm/demo/demo/solutions.git show main:solution.json
 
 Only the verified JSON solution is committed. A Git publication error stops new dispatches while publication retries. Your source repository stays untouched.
 
-### Rotate teams across problems
+### Work on multiple problems
 
 Register a factory the same way as a [single problem](#add-a-scored-problem). Each name in the returned suite has its own baseline, validator, tools and comparison rule.
 
@@ -77,12 +77,12 @@ Register a factory the same way as a [single problem](#add-a-scored-problem). Ea
 from agent_swarm.suite import Suite
 
 def competition():
-    return Suite({"small": SmallProblem(), "large": LargeProblem()}, rotation_turns=12)
+    return Suite({"small": SmallProblem(), "large": LargeProblem()})
 ```
 
-Teams start on different problems where possible. After a win, the team looks for another team’s lead to challenge, then an open problem. A team never starts a challenge against its own lead. A problem leaves rotation when its evaluator reports `solved`. With no eligible work, the team waits. After 12 worker turns without a win, a team tries another eligible problem. Both teammates count toward that interval.
+Teams start on different problems where possible. By default, a team stays with its assignment until it wins or the evaluator reports `solved`. Other teams can join the same problem and read its recent public discussions and experiments. A win sends the team to challenge another team’s result or work on an open problem. Teams skip their own records and wait if nothing is eligible. To impose a turn limit per assignment, pass `rotation_turns` explicitly.
 
-Each submission stays with the problem assigned when its turn began. A late result must beat the latest score there. The controller updates only that entry in the shared `solution.json`. The combined candidate and metrics must fit the normal size limits. Use the dashboard overview to see each leader and the current assignments.
+Each submission stays with the problem assigned when its turn began. A late result must beat the latest score there. The controller updates only that entry in the shared `solution.json`. The combined candidate and metrics must fit the normal size limits. Use the dashboard overview to see the winning team and current assignments. Each team consists of the workers you specify. The optional supervisor coordinates the whole run.
 
 Use `limits.turns: unlimited` to keep dispatching turns. Parallelism, timeouts, pause controls and repeated-failure stops still apply. Restart with the same configuration, problem versions and state directory to resume. Continuous operation can consume account quota even when scores stop improving.
 
@@ -127,6 +127,31 @@ Supply a verified baseline. Increase `version` when inputs, rules or the baselin
 `evaluate` may be synchronous or asynchronous. Return a finite number or a JSON object of metrics up to 4 KiB. Keep `validate`, `compare` and optional `solved(score)` fast and deterministic. The controller runs evaluation outside the database lock, checks that the worker still owns the turn, then compares against the latest winner in a single transaction. Ties stay put. Pausing discards late results. Use cancellable asynchronous calls for long jobs and arrange cleanup in the problem package. A timeout cannot stop an already running synchronous thread or external job.
 
 To add tools, implement `tools()` and return [ProblemTool](../src/agent_swarm/problem.py) entries. Each entry supplies a name, description, a Pydantic arguments model with `extra="forbid"`, and a handler that receives the validated model. The MCP name starts with `problem_`. Only workers receive the tool unless `allow_supervisor=True`. Each call has 25 seconds and may return up to 64 KiB of JSON. Tool results never count as official evaluations.
+
+### Customize the dashboard
+
+The dashboard uses each problem’s description and score by default. Implement `presentation()` to give the score a name, choose a numeric field, and set the units and direction. For example, a problem that minimizes cost could use these methods.
+
+```python
+from agent_swarm.reporting import Presentation
+
+def presentation(self):
+    return Presentation(
+        title="Packing",
+        description="Ship every item at the lowest total cost.",
+        metric="Shipping cost",
+        unit=" USD",
+        higher_is_better=False,
+        value=lambda score: score["cost"],
+    )
+
+def describe_change(self, previous, candidate):
+    return f"Boxes {previous['boxes']} → {candidate['boxes']}"
+```
+
+These methods format results. Only `compare` decides a win. The controller builds the **Merge log** from published commits using the task, team, actual candidate changes, previous score, new score, lift and revision. Lift compares with the previous winner in the log and the original baseline in the standings. Percentages use percentage points. The dashboard shows the latest 100 merges.
+
+An optional `write_report(report)` on the problem or suite can export the [full report](../src/agent_swarm/reporting.py) to an operator-selected directory. It runs after Git publication and on startup. Rebuild from the ordered history to make retries safe. A failed export is retried after 30 seconds. No agent can submit a report through a tool.
 
 The controller trusts installed problem packages. Keep untrusted code execution isolated in an environment managed by the problem. Existing packages with `instruction`, `baseline` and `score(candidate)` continue to use integer lists and higher scores win. Demo mode uses the included scheduling example.
 

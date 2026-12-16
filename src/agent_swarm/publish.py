@@ -4,10 +4,16 @@ import json
 import os
 import subprocess
 
+from .reporting import refresh
 from .store import Store, rows
 
 
 def publish(store: Store) -> None:
+    _publish(store)
+    refresh(store)
+
+
+def _publish(store: Store) -> None:
     repo = store.domain / "solutions.git"
     ref = "refs/heads/main"
     alias = f"refs/heads/solutions/{store.config.problem}"

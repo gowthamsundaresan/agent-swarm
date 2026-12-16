@@ -810,4 +810,22 @@ details p {
     display: block;
 }
 
-.suiteScore { max-width: 32rem; overflow-wrap: anywhere; white-space: normal; }
+.standings,
+.mergeLog {
+	margin-bottom: 16px;
+	font-variant-numeric: tabular-nums;
+}
+.standings table,
+.mergeLog table {
+	min-width: 760px;
+}
+.standings td:first-child {
+	min-width: 150px;
+}
+.suiteScore {
+	font-weight: 600;
+}
+.mergeLog td:nth-child(4) {
+	min-width: 200px;
+	max-width: 360px;
+}

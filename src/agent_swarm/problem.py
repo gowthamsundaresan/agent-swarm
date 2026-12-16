@@ -8,12 +8,15 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from importlib.metadata import entry_points
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic import BaseModel, JsonValue
 
 from .config import Post, Submit
 from .scheduling import Scheduling as Scheduling
+
+if TYPE_CHECKING:
+    from .reporting import Presentation, Report
 
 type Score = int | float | dict[str, JsonValue]
 
@@ -55,7 +58,7 @@ class ProblemTool:
 
 
 class Problem(ABC):
-    """Implement in a separate package. Only evaluate may be slow or asynchronous."""
+    """Implement in a separate package. Keep validation, comparison and display methods fast and deterministic."""
 
     version: str
 
@@ -75,6 +78,31 @@ class Problem(ABC):
     @abstractmethod
     def compare(self, challenger: Score, incumbent: Score) -> bool:
         """Return True only for a strict improvement."""
+
+    def presentation(self) -> "Presentation | None":
+        return None
+
+    def describe_change(self, previous: JsonValue, candidate: JsonValue) -> str:
+        if isinstance(previous, dict) and isinstance(candidate, dict):
+            keys = sorted(
+                k
+                for k in previous.keys() | candidate.keys()
+                if k not in candidate
+                or k not in previous
+                or previous[k] != candidate[k]
+            )
+            if keys:
+                return "Changed " + ", ".join(keys[:8])
+        if isinstance(previous, list) and isinstance(candidate, list):
+            count = abs(len(previous) - len(candidate)) + sum(
+                a != b for a, b in zip(previous, candidate, strict=False)
+            )
+            return f"Changed {count} entries"
+        return "Updated candidate"
+
+    def write_report(self, report: "Report") -> None:
+        """Optionally export a verified report after publication, outside the DB lock."""
+        return None
 
     def tools(self) -> Iterable[ProblemTool]:
         return ()

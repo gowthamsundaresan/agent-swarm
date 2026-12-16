@@ -26,8 +26,12 @@ from .problem import (
 class Suite(Problem):
     """Register as a normal problem. Workers see only their assigned child's interface."""
 
-    def __init__(self, problems: dict[str, Problem], *, rotation_turns: int = 12):
-        if not 2 <= len(problems) <= 50 or rotation_turns < 1:
+    def __init__(
+        self, problems: dict[str, Problem], *, rotation_turns: int | None = None
+    ):
+        if not 2 <= len(problems) <= 50 or (
+            rotation_turns is not None and rotation_turns < 1
+        ):
             raise ValueError("Supply 2–50 problems and a positive rotation interval")
         self.problems = dict(problems)
         self.rotation_turns = rotation_turns
@@ -50,7 +54,7 @@ class Suite(Problem):
 
     def describe(self) -> str:
         return (
-            "Teams rotate across independent problems. Each has its own winner. "
+            "Teams work on independent problems. A winning team can join another problem. "
             + ", ".join(self.problems)
         )
 
@@ -137,7 +141,11 @@ class Suite(Problem):
         current = db.execute(
             "SELECT task,turns FROM assignments WHERE team=?", (team,)
         ).fetchone()
-        if current and current[0] in eligible and current[1] < self.rotation_turns:
+        if (
+            current
+            and current[0] in eligible
+            and (self.rotation_turns is None or current[1] < self.rotation_turns)
+        ):
             key = current[0]
         else:
             load = Counter(

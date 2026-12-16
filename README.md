@@ -4,7 +4,7 @@ Run teams of Claude Code and Codex agents on a problem you can score. Give each 
 
 [Try the demo](#try-the-demo) · [Use your accounts](#use-your-accounts) · [Deploy to Hetzner](docs/guide.md#deploy-to-hetzner) · [Add a problem](docs/guide.md#add-a-scored-problem)
 
-[![Agent Swarm dashboard with eight agents across three teams, a timeline of their work, and a live feed of experiments](docs/dashboard.png)](docs/dashboard.png)
+[![Agent Swarm dashboard with eight agents across three teams, a timeline of their work, and a live feed of experiments](docs/assets/dashboard.png)](docs/assets/dashboard.png)
 
 *The built-in demo. Select an agent to see its actions, open a team to change its members, or inspect a result under Experiments.*
 
@@ -29,11 +29,11 @@ Press **Ctrl+C** to stop. Repeat the last command to resume, or add `--state .sw
 
 ## How a solution wins
 
-Agent Swarm is built for optimization problems with a repeatable test. Each problem defines the starting solution and how to compare results. A proposal must beat the current winner on `main`. Ties keep the existing winner. With [multiple problems](docs/guide.md#rotate-teams-across-problems), each has its own leader. Teams move on after a win and can challenge each other’s results.
+Agent Swarm is built for optimization problems with a repeatable test. Each problem defines the starting solution and how to compare results. A proposal must beat the current winner on `main`. Ties keep the existing winner. With [multiple problems](docs/guide.md#work-on-multiple-problems), teams stay with their assignment until they win or the problem is solved. Other teams can join them.
 
 In the scheduling demo, **882** beats the starting score of **834**. If the goal is to minimize cost, the lower number wins.
 
-Every improvement becomes a commit on `main` in a **separate local Git repository**. Your source code and GitHub branches stay untouched. Run this command to inspect the demo’s winning schedule.
+Every improvement becomes a commit on `main` in a **separate local Git repository**. The [merge log](docs/guide.md#customize-the-dashboard) shows who improved the score, what changed and by how much. The controller never pushes to GitHub. Run this command to inspect the demo’s winning schedule.
 
 ```sh
 git --git-dir=.swarm/demo/demo/solutions.git show main:solution.json

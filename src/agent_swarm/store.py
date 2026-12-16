@@ -29,6 +29,7 @@ from .problem import (
     validate_candidate,
 )
 from .problem import adapt as adapt_problem
+from .reporting import Report
 from .suite import Suite
 
 Row = dict[str, Any]
@@ -78,11 +79,13 @@ VISIBLE = " AND (e.target IN ('global',?,?) OR e.actor=?) "
 
 def event(
     db: sqlite3.Connection, actor: str, kind: str, text: str, target: str = ""
-) -> None:
-    db.execute(
+) -> int:
+    seq = db.execute(
         "INSERT INTO events VALUES(NULL,?,?,?,?,?)",
         (time.time(), actor, kind, text, target),
-    )
+    ).lastrowid
+    assert seq is not None
+    return seq
 
 
 def signature(config: Config, problem: Problem, demo: bool) -> str:
@@ -107,6 +110,8 @@ class Store:
         problem = adapt_problem(problem)
         self.path, self.config, self.problem, self.demo = path, config, problem, demo
         self.suite = problem if isinstance(problem, Suite) else None
+        self.report: Report | None = None
+        self.retry_report_at = 0.0
         self.instruction = problem.describe()
         self.extensions = registered_tools(problem)
         self._active: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -140,6 +145,12 @@ class Store:
                 )
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS targets(actor TEXT PRIMARY KEY, task TEXT)"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS public_topics(seq INTEGER PRIMARY KEY, task TEXT)"
+                )
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS public_tasks ON public_topics(task,seq)"
                 )
             current = db.execute("SELECT signature FROM run").fetchone()
             if current:
@@ -413,12 +424,25 @@ class Store:
                     ).fetchone()[0]
                     if count >= 5:
                         raise ValueError("Message limit for this turn reached")
-                event(db, actor, "message", action.text, target)
+                seq = event(db, actor, "message", action.text, target)
                 if parent:
                     db.execute(
-                        "INSERT INTO replies VALUES(last_insert_rowid(),?,?)",
-                        (parent["seq"], parent["root"]),
+                        "INSERT INTO replies VALUES(?,?,?)",
+                        (seq, parent["seq"], parent["root"]),
                     )
+                if self.suite and target == "global":
+                    topic = self.target(db, actor)
+                    if parent:
+                        original = db.execute(
+                            "SELECT task FROM public_topics WHERE seq=?",
+                            (parent["seq"],),
+                        ).fetchone()
+                        if original:
+                            topic = original[0]
+                    if topic:
+                        db.execute(
+                            "INSERT INTO public_topics VALUES(?,?)", (seq, topic)
+                        )
                 if actor == "operator" and target == "supervisor":
                     db.execute(
                         "UPDATE agents SET due=0 WHERE id='supervisor' AND lease IS NULL"
@@ -571,9 +595,13 @@ class Store:
                     "INSERT OR REPLACE INTO domain.leaders VALUES(?,?,?)",
                     (task, actor, self.run_id),
                 )
+                assert self.suite
+                finished = (
+                    self.suite.problems[task].solved(checked_score(score[task])) is True
+                )
                 db.execute(
-                    "DELETE FROM assignments WHERE team=? AND task=?",
-                    (actor.split("/")[0], task),
+                    "DELETE FROM assignments WHERE task=? AND (team=? OR ?)",
+                    (task, actor.split("/")[0], finished),
                 )
             elif promoted:
                 self.enqueue(db, result.lastrowid)
@@ -698,6 +726,19 @@ class Store:
             if task:
                 assert isinstance(score, dict)
                 score, candidate = checked_score(score[task]), candidate[task]
+                extra["problem_discussion"] = rows(
+                    db,
+                    MESSAGES
+                    + " AND e.target='global' AND e.seq IN (SELECT seq FROM public_topics WHERE task=? ORDER BY seq DESC LIMIT 8) ORDER BY e.seq DESC",
+                    task,
+                )
+                extra["working_together"] = [
+                    row[0]
+                    for row in db.execute(
+                        "SELECT team FROM assignments JOIN teams ON name=team WHERE task=? AND state='active' ORDER BY team",
+                        (task,),
+                    )
+                ]
             limit = self.config.limits.turns
             return dict(
                 **extra,
@@ -758,6 +799,11 @@ class Store:
                     problems=self.suite.board(db, self.best(db)[0], self.run_id),
                     assignments=dict(db.execute("SELECT team,task FROM assignments")),
                 )
+            report = self.report
+            if report:
+                extra["report"] = report.model_copy(
+                    update={"merges": report.merges[-100:]}
+                ).model_dump(mode="json")
             return dict(
                 **extra,
                 completed_at=completed_at,

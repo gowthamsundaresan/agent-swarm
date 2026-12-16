@@ -53,6 +53,7 @@ def smoke(url):
         expect(page.locator("#view")).to_contain_text("Session usage")
         page.locator("[data-page=Experiments]").click()
         expect(page.locator("#view")).to_contain_text("Solution history")
+        expect(page.locator(".mergeLog")).to_contain_text("Merge log")
         assert not errors, errors
         browser.close()
 

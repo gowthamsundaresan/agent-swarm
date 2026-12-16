@@ -90,13 +90,16 @@ const metricValue = (value) => esc(typeof value === 'number' ? value : JSON.stri
 function stats() {
 	const all = agents(),
 		busy = all.filter((a) => a.lease).length
+	const problem = !s.demo && !s.problems && s.report?.tasks[0]
 	const entries = [
 		['Agents', all.length, busy + ' working', 'Agent'],
 		['Teams', teams().length, 'of ' + s.config.limits.teams + ' allowed', 'Teams'],
 		['Experiments', s.totals.trials, s.totals.promotions + ' promoted', 'Experiments'],
 		s.problems
 			? ['Improved', Object.values(s.problems).filter((p) => p.leader).length, 'of ' + Object.keys(s.problems).length + ' problems', 'Trophy']
-			: ['Best score', metricValue(s.score), typeof s.score === 'number' && typeof s.baseline === 'number' ? (s.score - s.baseline).toLocaleString('en-US', { signDisplay: 'always', maximumSignificantDigits: 5 }) + ' vs baseline' : (s.champion.ordinal ? 'Improved on baseline' : 'Baseline'), 'Trophy']
+			: problem
+				? ['Best score', esc(problem.current), esc(problem.metric + (problem.lift ? ' · ' + problem.lift : ' · Baseline')), 'Trophy']
+				: ['Best score', metricValue(s.score), typeof s.score === 'number' && typeof s.baseline === 'number' ? (s.score - s.baseline).toLocaleString('en-US', { signDisplay: 'always', maximumSignificantDigits: 5 }) + ' vs baseline' : (s.champion.ordinal ? 'Improved on baseline' : 'Baseline'), 'Trophy']
 	]
 	return `<div class="cards">${entries.map(([key, n, hint, glyph]) => `<div class="panel stat"><div class="metric">${key}${icon(glyph)}</div><div class="value${key === 'Best score' && typeof s.score === 'object' ? ' metrics' : ''}">${n}<small class="${key === 'Best score' ? 'green' : ''}">${hint}</small></div></div>`).join('')}</div>`
 }
@@ -187,11 +190,24 @@ function events(list) {
 	)
 }
 function standings() {
-	if (!s.problems) return ''
-	return `<section class="panel table section"><table><thead><tr><th>Problem</th><th>Leader</th><th>Assigned teams</th><th>Best score</th></tr></thead><tbody>${Object.entries(s.problems).map(([name, p]) => {
-		const assigned = teams().filter((t) => t.state === 'active' && s.assignments[t.name] === name)
-		return `<tr><td><strong>${esc(name)}</strong>${p.solved ? ' · Solved' : ''}</td><td>${esc(p.leader || 'Baseline')}</td><td>${assigned.map((t) => esc(t.name)).join(', ') || '—'}</td><td class="suiteScore">${metricValue(p.score)}</td></tr>`
+	if (!s.report || (!s.problems && s.demo)) return ''
+	const list = s.report.tasks
+	return `<section class="panel table standings"><div class="panelHead"><h2>Verified results</h2><span class="pill">main · ${esc(s.report.revision.slice(0, 8))}</span></div>
+	<table><thead><tr><th>Problem</th><th>Assigned teams</th><th>Winning team</th><th>Metric</th><th>Baseline</th><th>Best</th><th>Lift</th></tr></thead><tbody>${list.map((task) => {
+		const assigned = teams().filter((t) => t.state === 'active' && (!s.problems || s.assignments[t.name] === task.key))
+		return `<tr><td><details data-id="problem-${esc(task.key)}"><summary>${esc(task.title)}${s.problems?.[task.key]?.solved ? ' · Solved' : ''}</summary><p class="muted">${esc(task.description)}</p></details></td>
+		<td>${assigned.map((t) => esc(t.name)).join(', ') || '—'}</td><td>${esc(task.team || '—')}</td><td class="muted">${esc(task.metric)}</td>
+		<td>${esc(task.baseline)}</td><td class="suiteScore">${esc(task.current)}</td><td class="green">${esc(task.lift || '—')}</td></tr>`
 	}).join('')}</tbody></table></section>`
+}
+function mergeLog() {
+	if (!s.report) return ''
+	const names = new Map(s.report.tasks.map((t) => [t.key, t.title]))
+	const entries = [...s.report.merges].reverse()
+	return `<section class="panel table mergeLog"><div class="panelHead"><h2>Merge log</h2><small>Latest 100 · main</small></div>${entries.length ?
+		`<table><thead><tr><th>Commit</th><th>Problem</th><th>Team</th><th>Change</th><th>Result</th><th>Lift</th></tr></thead><tbody>${entries.map((m) =>
+			`<tr><td class="mono" title="${new Date(m.at * 1000).toISOString()}">${esc(m.revision.slice(0, 8))}</td><td>${esc(names.get(m.task))}</td><td>${esc(m.team)}</td><td>${esc(m.change)}</td><td>${esc(m.before)} → ${esc(m.after)}</td><td class="green">${esc(m.lift)}</td></tr>`
+		).join('')}</tbody></table>` : empty('No published improvements yet.')}</section>`
 }
 function overview() {
 	return (
@@ -224,7 +240,7 @@ function progression() {
 }
 function experiments() {
 	return (
-		progression() +
+		(!s.demo && s.report ? standings() : progression()) + mergeLog() +
 		`<div class="panel table"><table><thead><tr><th>Trial</th><th>Agent</th><th>Hypothesis & candidate</th><th>Score</th><th>Result</th></tr></thead><tbody>${s.trials.map((t) => `<tr><td>#${t.id}</td><td>${t.actor}</td><td><details data-id="${t.id}"><summary>${esc(t.hypothesis)}</summary><p class="mono">${esc(t.candidate)}</p></details></td><td>${metricValue(t.score)}</td><td>${t.promoted ? '<span class="green">Promoted</span><br>' + (t.revision?.slice(0, 8) || 'Pending Git') : 'Retained ' + metricValue(t.previous)}</td></tr>`).join('')}</tbody></table>${s.trials.length ? '' : empty('Awaiting the first evaluation')}</div>`
 	)
 }

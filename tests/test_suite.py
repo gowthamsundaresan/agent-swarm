@@ -9,7 +9,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from agent_swarm.config import Config, Submit
+from agent_swarm.config import Config, Post, Reply, Submit
 from agent_swarm.problem import Baseline, Problem
 from agent_swarm.publish import publish
 from agent_swarm.store import Store
@@ -40,7 +40,7 @@ class Points(Problem):
         return score == 100
 
 
-def make(root, *, teams=2, rotation=12, members=1):
+def make(root, *, teams=2, rotation=None, members=1):
     cfg = Config.load(Path("examples/subscription.yaml"))
     cfg.supervisor = None
     cfg.problem = "many"
@@ -164,7 +164,7 @@ def test_no_self_challenge_or_hard_turn_cap(tmp_path):
     assert not store.claim() and not store.snapshot()["solved"]
 
 
-def test_unproductive_turns_rotate(tmp_path):
+def test_rotation_requires_explicit_opt_in(tmp_path):
     store = make(tmp_path, teams=1, rotation=2)
     for problem in ("one", "one", "two", "two", "three"):
         ready(store)
@@ -191,3 +191,110 @@ def test_new_team_covers_unstarted_problem_even_after_early_wins(tmp_path):
     ready(store)
     challenger = store.claim()
     assert store.context(challenger["id"])["assignment"] in ("two", "three")
+
+
+def test_long_assignment_and_joining_teams_share_only_public_discussion(tmp_path):
+    store = make(tmp_path, teams=3)
+    red, blue, green = store.claim(), store.claim(), store.claim()
+    store.act(red["id"], Post(text="Found a useful approach"), red["lease"])
+    first = store.snapshot()["messages"][0]["seq"]
+    store.act(red["id"], Post(text="Internal draft", target="Red"), red["lease"])
+    store.act(
+        blue["id"],
+        Reply(kind="reply", parent=first, text="I can try it"),
+        blue["lease"],
+    )
+    play(store, blue, 100)
+    play(store, green, 100)
+    store.finish(red["id"], red["lease"])
+    for i in range(25):
+        if i == 14:
+            store = make(tmp_path, teams=3)
+        ready(store)
+        agents = [store.claim() for _ in range(3)]
+        assert store.snapshot()["assignments"] == {
+            "Red": "one",
+            "Blue": "one",
+            "Green": "one",
+        }
+        for a in agents:
+            ctx = store.context(a["id"])
+            assert ctx["working_together"] == ["Blue", "Green", "Red"]
+            assert [m["text"] for m in ctx["problem_discussion"]] == [
+                "I can try it",
+                "Found a useful approach",
+            ]
+            store.finish(a["id"], a["lease"])
+
+
+def test_no_timeout_moves_stalled_team_while_other_work_is_open(tmp_path):
+    store = make(tmp_path, teams=1)
+    for _ in range(36):
+        ready(store)
+        a = store.claim()
+        assert store.context(a["id"])["assignment"] == "one"
+        store.finish(a["id"], a["lease"])
+
+
+def test_published_report_tracks_per_problem_lift_and_recovery(tmp_path):
+    store = make(tmp_path)
+    publish(store)
+    assert not store.report.merges
+    red, blue = store.claim(), store.claim()
+    play(store, red, 20)
+    play(store, blue, 10)
+    assert not store.report.merges
+    publish(store)
+    ready(store)
+    red, blue = store.claim(), store.claim()
+    play(store, red, 15)
+    play(store, blue, 12)
+    publish(store)
+    report = store.report
+    assert [(m.task, m.team, m.lift) for m in report.merges] == [
+        ("one", "Red", "+20.00"),
+        ("two", "Blue", "+10.00"),
+        ("two", "Red", "+5.00"),
+    ]
+    assert report.tasks[1].lift == "+15.00"
+    assert report.merges[-1].revision == report.revision
+    assert store.snapshot()["report"]["merges"][-1]["team"] == "Red"
+    resumed = make(tmp_path)
+    publish(resumed)
+    assert resumed.report == report
+
+
+def test_reporting_failure_cannot_undo_publication(tmp_path, monkeypatch):
+    store = make(tmp_path)
+
+    def broken(report):
+        raise OSError("private details")
+
+    monkeypatch.setattr(store.problem, "write_report", broken)
+    play(store, store.claim(), 12)
+    publish(store)
+    state = store.snapshot()
+    assert state["champion"]["revision"] and store.retry_report_at
+    assert "private details" not in str(state["events"])
+    written = []
+    monkeypatch.setattr(store.problem, "write_report", written.append)
+    store.retry_report_at = 0.001
+    publish(store)
+    publish(store)
+    assert written == [store.report]
+
+
+def test_metric_direction_and_units():
+    from agent_swarm.reporting import Presentation
+
+    p = Presentation(
+        title="Shipping",
+        description="Minimize cost",
+        higher_is_better=False,
+        value=lambda score: score["cost"],
+        unit=" USD",
+    )
+    assert p.lift({"cost": 10}, {"cost": 7.5}) == "+2.50 USD"
+    assert p.label({"cost": 7.5}) == "7.50 USD"
+    percent = Presentation(title="Coverage", description="Maximize coverage", unit="%")
+    assert percent.lift(90, 91.25) == "+1.25 pp"
