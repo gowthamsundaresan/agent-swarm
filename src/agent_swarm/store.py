@@ -56,6 +56,13 @@ CREATE TABLE IF NOT EXISTS cache_usage(actor TEXT PRIMARY KEY, tokens INTEGER);
 CREATE TABLE IF NOT EXISTS literature(
  task TEXT, direction TEXT, actor TEXT, lease INTEGER UNIQUE, outcome TEXT, seq INTEGER,
  PRIMARY KEY(task,direction));
+CREATE TABLE IF NOT EXISTS note_revisions(
+ note_id INTEGER, revision INTEGER, current INTEGER NOT NULL,
+ title TEXT, title_key TEXT, summary TEXT, markdown TEXT, digest TEXT,
+ refs TEXT, author TEXT, updated REAL, PRIMARY KEY(note_id,revision));
+CREATE UNIQUE INDEX IF NOT EXISTS note_title ON note_revisions(title_key) WHERE current=1;
+CREATE UNIQUE INDEX IF NOT EXISTS note_body ON note_revisions(digest) WHERE current=1;
+CREATE INDEX IF NOT EXISTS note_recent ON note_revisions(updated,note_id) WHERE current=1;
 CREATE TABLE IF NOT EXISTS trials(
  id INTEGER PRIMARY KEY, at REAL, actor TEXT, hypothesis TEXT, candidate TEXT UNIQUE,
  score INTEGER, previous INTEGER, promoted INTEGER, revision TEXT);

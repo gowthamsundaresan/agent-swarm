@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
 
-from . import sandbox, supervision
+from . import notes, sandbox, supervision
 from .config import Name, Post, Reply, Strict, Submit, SubmitFiles, Text
 from .context import notification
 from .literature import LiteratureReport
@@ -102,6 +102,18 @@ TOOLS: dict[str, tuple[type[BaseModel], str]] = {
     "submit_candidate": (
         Stage,
         "Stage one candidate as serialized JSON. Finish this turn with quiet to run the evaluation.",
+    ),
+    "notes_search": (
+        notes.Search,
+        "Search global notes by title and summary. Omit query for recent findings.",
+    ),
+    "notes_read": (
+        notes.Read,
+        "Read a shared Markdown note by note_id, optionally at a specific revision.",
+    ),
+    "notes_write": (
+        notes.Write,
+        "Save findings useful beyond this conversation. Prefer revising a related note with note_id and expected_revision. Use the board for discussion.",
     ),
     "board_read": (
         Read,
@@ -234,7 +246,9 @@ class Turn:
                 raise ValueError("Tool unavailable")
             action = self.tools[name][0].model_validate(args, strict=True)
             data: Row = {}
-            if isinstance(action, supervision.Decision):
+            if isinstance(action, (notes.Search, notes.Read, notes.Write)):
+                data = notes.run(self.store, self.actor, self.lease, action)
+            elif isinstance(action, supervision.Decision):
                 data = supervision.decide(
                     self.store, self.lease, action, self.observations
                 )

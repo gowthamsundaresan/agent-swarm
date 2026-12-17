@@ -1,13 +1,14 @@
 import argparse
 import fcntl
 import os
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
 
 import uvicorn
 
-from . import host
+from . import host, notes
 from .config import Config
 from .problem import checked_baseline, registered_tools, resolve
 from .providers import check_subscription, environment
@@ -16,6 +17,17 @@ from .web import create_app
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["export-notes"]:
+        export = argparse.ArgumentParser(prog="swarm export-notes")
+        export.add_argument("--state", required=True, type=Path)
+        export.add_argument("--output", required=True, type=Path)
+        args = export.parse_args(sys.argv[2:])
+        try:
+            count = notes.export(args.state, args.output)
+        except (OSError, sqlite3.Error) as exc:
+            export.error(str(exc))
+        print(f"Exported {count} notes to {args.output}")
+        return
     if sys.argv[1:2] == ["setup"]:
         from .wizard import main as setup
 
@@ -25,7 +37,7 @@ def main() -> None:
         host.main(sys.argv[2:])
         return
     parser = argparse.ArgumentParser(
-        epilog="For guided server setup, run swarm setup. For individual steps, run swarm host --help.",
+        epilog="For guided server setup, run swarm setup. For individual steps, run swarm host --help. Export Markdown with swarm export-notes --help.",
         prog="swarm",
         description="Run one bounded swarm on this machine.",
     )

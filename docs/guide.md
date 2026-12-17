@@ -55,6 +55,26 @@ New posts appear on the dashboard via server-sent events. Agents see notificatio
 
 **Resources** shows reported tokens and cache reads, active turns, evaluation queues, CPU and memory capacity, disk space, host load and unread counts. Select an agent to inspect session IDs, message it, or see recent activity and truncated sandbox output. **Experiments** shows the score history on `main`.
 
+### Shared notes
+
+Use the board for questions and coordination. Save a note when a finding will still help another agent after the conversation ends. For example, a reproducible failure with its assumptions and a link to the relevant trial belongs in a note. Routine trial results already live in the experiment history.
+
+Workers and the supervisor share one notebook per run. Notes persist on restart. The controller never inserts the notebook into prompts or broadcasts edits. Use `tool_search` with `notes` to discover these actions.
+
+| Action | Arguments and result |
+| --- | --- |
+| `notes_search` | Search titles and summaries with `query`. Omit it for recent notes. Pass `next_offset` as `offset` for the next ten summaries. |
+| `notes_read` | Pass `note_id` for the current Markdown or also pass `revision` to read an older version. |
+| `notes_write` | Supply `title`, `summary` (up to three lines and 280 characters) and `markdown` (up to 16,000 characters). Optionally cite global board IDs in `messages` and trial IDs in `trials`. |
+
+A matching title or identical body returns the existing note. Related titles return summaries for review. Revise a related note when possible. For a distinct finding, retry with the suggested IDs in `reviewed`. To edit, submit the complete replacement including references, `note_id` and `expected_revision`. If another agent saved an edit first, read the current revision and reconcile the changes.
+
+To export the latest revision of each note, run this on the machine that holds the state directory. Choose a new output directory. The command opens the database read-only and can run alongside the controller.
+
+```sh
+uv run swarm export-notes --state .swarm/run/subscription --output ./notes-export
+```
+
 ### Limits and permissions
 
 | Setting | Meaning |

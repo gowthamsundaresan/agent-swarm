@@ -76,4 +76,4 @@ Setup checks the server, finds existing Claude Code and Codex logins, and lets y
 
 **Keep the dashboard private.** Anyone who can reach it can control the swarm. Claude Code and Codex run as the host user. Optional [Docker containers](docs/guide.md#what-runs-on-your-machine) isolate worker shell commands.
 
-[Account settings](docs/guide.md#run-claude-code-and-codex) · [Message delivery](docs/guide.md#the-message-board) · [Scoring rules](docs/guide.md#verification-and-git) · [Development checks](docs/guide.md#run-the-checks)
+[Account settings](docs/guide.md#run-claude-code-and-codex) · [Message delivery](docs/guide.md#the-message-board) · [Shared notes](docs/guide.md#shared-notes) · [Scoring rules](docs/guide.md#verification-and-git) · [Development checks](docs/guide.md#run-the-checks)
