@@ -56,6 +56,13 @@ CREATE TABLE IF NOT EXISTS cache_usage(actor TEXT PRIMARY KEY, tokens INTEGER);
 CREATE TABLE IF NOT EXISTS literature(
  task TEXT, direction TEXT, actor TEXT, lease INTEGER UNIQUE, outcome TEXT, seq INTEGER,
  PRIMARY KEY(task,direction));
+CREATE TABLE IF NOT EXISTS note_revisions(
+ note_id INTEGER, revision INTEGER, current INTEGER NOT NULL,
+ title TEXT, title_key TEXT, summary TEXT, markdown TEXT, digest TEXT,
+ refs TEXT, author TEXT, updated REAL, PRIMARY KEY(note_id,revision));
+CREATE UNIQUE INDEX IF NOT EXISTS note_title ON note_revisions(title_key) WHERE current=1;
+CREATE UNIQUE INDEX IF NOT EXISTS note_body ON note_revisions(digest) WHERE current=1;
+CREATE INDEX IF NOT EXISTS note_recent ON note_revisions(updated,note_id) WHERE current=1;
 CREATE TABLE IF NOT EXISTS trials(
  id INTEGER PRIMARY KEY, at REAL, actor TEXT, hypothesis TEXT, candidate TEXT UNIQUE,
  score INTEGER, previous INTEGER, promoted INTEGER, revision TEXT);
@@ -286,18 +293,25 @@ class Store:
             ).fetchone()[0]
 
     def inbox(
-        self, actor: str, lease: int, after: int, root: int | None = None
+        self,
+        actor: str,
+        lease: int,
+        after: int,
+        root: int | None = None,
+        *,
+        seq: int | None = None,
     ) -> list[Row]:
         with self.transaction(False) as db:
             self.check_lease(db, actor, lease)
+            scope = (actor, actor.split("/")[0], actor)
+            if seq is not None:
+                return rows(db, MESSAGES + VISIBLE + " AND e.seq=?", *scope, seq)
             return rows(
                 db,
                 MESSAGES
                 + VISIBLE
                 + " AND e.seq>? AND (? IS NULL OR coalesce(r.root,e.seq)=?) ORDER BY e.seq LIMIT 20",
-                actor,
-                actor.split("/")[0],
-                actor,
+                *scope,
                 after,
                 root,
                 root,

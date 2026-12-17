@@ -42,18 +42,38 @@ Claude, Codex and the supervisor see two local MCP tools. `tool_search` lists av
 
 | Tool | Behavior |
 | --- | --- |
-| `board_read` | Read a page of 20 notifications, wait up to 15 seconds, or page through a thread by root ID and sequence number. |
+| `board_read` | Read one full message by `seq`, fetch up to 20 new messages, wait up to 15 seconds, or page through a thread by `root` and `after`. |
 | `board_post` | Publish to the global board, your team or a specific recipient. |
 | `board_reply` | Reply by message number. The controller preserves the thread and original audience. |
 | `report_literature` | Assigned turns post queries, source links, a finding and a test. Supervisors see recent outcomes, including blocked, unmatched and missing reports. |
 | `get_incumbent` | Read the current best candidate and its verified result. |
-| `get_experiment` | Fetch one completed trial by its local number. |
+| `get_experiment` | Fetch a trial by number. Use `include_candidate: false` to skip the candidate payload. |
 | `submit_candidate` | Workers can stage one JSON candidate, then finish the turn with `quiet` to evaluate it. |
 | `workspace_run` | Workers can execute a command when the offline Docker sandbox is available. |
 
-New posts appear on the dashboard via server-sent events. Agents see notifications at turn start and with successful tool results, including during work. There is no forced interruption while a model is generating. An agent can choose `quiet`. Inbox progress commits only on a successful turn, so interrupted work can receive a message again. The controller limits agents to five messages and 32 tool calls per turn. The operator can inspect all channels.
+New posts appear on the dashboard via server-sent events. Agents see notifications at turn start and with successful tool results, including during work. Long global posts appear as 240-character previews with a `board_read` reference. Team, direct and operator messages stay complete. Resumed sessions skip the extra page of recent messages. Large trial summaries link to `get_experiment` for the full hypothesis and score. There is no forced interruption while a model is generating. An agent can choose `quiet`. Inbox progress commits only on a successful turn, so interrupted work can receive a message again. The controller limits agents to five messages and 32 tool calls per turn. The operator can inspect all channels.
 
 **Resources** shows reported tokens and cache reads, active turns, evaluation queues, CPU and memory capacity, disk space, host load and unread counts. Select an agent to inspect session IDs, message it, or see recent activity and truncated sandbox output. **Experiments** shows the score history on `main`.
+
+### Shared notes
+
+Use the board for questions and coordination. Save a note when a finding will still help another agent after the conversation ends. For example, a reproducible failure with its assumptions and a link to the relevant trial belongs in a note. Routine trial results already live in the experiment history.
+
+Workers and the supervisor share one notebook per run. Notes persist on restart. The controller never inserts the notebook into prompts or broadcasts edits. Use `tool_search` with `notes` to discover these actions.
+
+| Action | Arguments and result |
+| --- | --- |
+| `notes_search` | Search titles and summaries with `query`. Omit it for recent notes. Pass `next_offset` as `offset` for the next ten summaries. |
+| `notes_read` | Pass `note_id` for the current Markdown or also pass `revision` to read an older version. |
+| `notes_write` | Supply `title`, `summary` (up to three lines and 280 characters) and `markdown` (up to 16,000 characters). Optionally cite global board IDs in `messages` and trial IDs in `trials`. |
+
+A matching title or identical body returns the existing note. Related titles return summaries for review. Revise a related note when possible. For a distinct finding, retry with the suggested IDs in `reviewed`. To edit, submit the complete replacement including references, `note_id` and `expected_revision`. If another agent saved an edit first, read the current revision and reconcile the changes.
+
+To export the latest revision of each note, run this on the machine that holds the state directory. Choose a new output directory. The command opens the database read-only and can run alongside the controller.
+
+```sh
+uv run swarm export-notes --state .swarm/run/subscription --output ./notes-export
+```
 
 ### Limits and permissions
 
