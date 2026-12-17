@@ -177,9 +177,16 @@ def prompt(config: Config, agent: Row, instruction: str, context: Row) -> str:
         static.insert(0, LAUNCH)
     if chief and config.research:
         static.append(
+            "Establish what is known first. Look for unexpected findings and missing fields throughout the run. "
+            "Use notes_search, notes_read and assign_research to challenge significant new findings against the strongest publications, patents and counterexamples. "
+            "Use the current note_id and revision. Follow up inconclusive reports. No match is not proof of novelty. "
             "Review literature coverage. Follow up on blocked or unreported searches, "
             "and revisit missing fields at a plateau. If search is unavailable, say so. "
             "Ask teams to test transferable ideas against the actual rules."
+        )
+    if config.research and not chief:
+        static.append(
+            "Search shared notes before redoing work. Record important findings with notes_write, kind, evidence and a falsifiable prediction. Ask the supervisor to commission independent review for a new direction."
         )
     if not chief:
         static.extend([config.roles[agent["role"]], agent["focus"]])

@@ -182,3 +182,121 @@ def test_research_plan_is_part_of_run_identity(tmp_path):
     cfg.research = Research(directions=["A different question"])
     with pytest.raises(ValueError, match="another configuration"):
         Store(store.path, cfg, Scheduling(), False)
+
+
+def test_revision_review_and_independent_retry(tmp_path):
+    store = make(tmp_path)
+    store.act("operator", store.config.teams[0].model_copy(update={"name": "Other"}))
+    agents = [store.claim() for _ in range(5)]
+
+    def turn(agent):
+        return Turn(store, agent, False)
+
+    author, reviewer = [a for a in agents if a["team"] and a["model"] == "astra"]
+    chief = turn(next(a for a in agents if not a["team"]))
+    note = dict(title="A prediction", summary="Compare dispatch", markdown="Test")
+    asyncio.run(turn(author).call("notes_write", note))
+    work = dict(note_id=1, revision=1, question="Already known?")
+    assert "assign_research" not in turn(author).tools
+    for _ in range(2):
+        assert asyncio.run(chief.call("assign_research", work))["review"] == 1
+
+    def renew(agent):
+        store.finish(agent["id"], agent["lease"])
+        with store.transaction() as db:
+            db.execute("UPDATE agents SET due=0 WHERE id=?", (agent["id"],))
+        return store.claim()
+
+    author = renew(author)
+    assert "literature" not in author
+    reviewer = renew(reviewer)
+    assert "challenge" in reviewer["literature"]
+    reviewer = renew(reviewer)
+    assert "challenge" in reviewer["literature"]
+    report = dict(
+        outcome="found",
+        finding="Same assumptions",
+        test="Replay",
+        queries=["q"],
+        sources=["https://example.org/study"],
+    )
+    with pytest.raises(ValueError, match="Classify"):
+        asyncio.run(turn(reviewer).call("report_literature", report))
+    asyncio.run(
+        turn(reviewer).call("report_literature", report | dict(comparison="related"))
+    )
+    view = store.snapshot()["research"]
+    assert view["notes"][0]["reviews"][0]["report"]["comparison"] == "related"
+    asyncio.run(
+        turn(author).call(
+            "notes_write", note | dict(note_id=1, expected_revision=1, markdown="New")
+        )
+    )
+    with pytest.raises(ValueError, match="current"):
+        asyncio.run(chief.call("assign_research", work))
+    assert not store.snapshot()["research"]["notes"][0]["reviews"]
+    assert asyncio.run(chief.call("notes_read", dict(note_id=1, revision=1)))["reviews"]
+
+
+def test_replay_does_not_import_sessions_or_trust_old_scores(tmp_path):
+    from agent_swarm.config import Submit
+
+    def run(name):
+        config = Config.load(Path("examples/subscription.yaml"))
+        config.standings = "run"
+        return Store(tmp_path / name / "state.sqlite", config, Scheduling(), False)
+
+    from agent_swarm.inherit import replay
+
+    old = run("old")
+    new = run("new")
+    a = old.claim()
+    old.act(
+        a["id"],
+        Submit(
+            kind="submit",
+            hypothesis="old",
+            candidate=Scheduling().simulate(3, Scheduling.baseline)[1],
+        ),
+        a["lease"],
+    )
+    old.finish(a["id"], a["lease"])
+    old.toggle(True)
+    new.toggle(True)
+    with old.transaction() as db:
+        db.execute("UPDATE trials SET score=score+1")
+    with pytest.raises(ValueError, match="Score changed"):
+        asyncio.run(replay(new, old.path.parent))
+    with old.transaction() as db:
+        db.execute("UPDATE trials SET score=score-1")
+    assert asyncio.run(replay(new, old.path.parent)) == 1
+    assert old.snapshot()["score"] == new.snapshot()["score"]
+    with pytest.raises(ValueError, match="unseeded"):
+        asyncio.run(replay(new, old.path.parent))
+    new.toggle(False)
+    b = new.claim()
+    assert a["identity"] != b["identity"]
+    result = asyncio.run(
+        Turn(new, b, False).call("get_experiment", dict(prior=True, trial=1))
+    )
+    assert result["hypothesis"] == "old"
+
+
+@given(
+    st.sampled_from(["established", "related", "contradicts", "inconclusive"]),
+    st.sampled_from(["blocked", "no_match", "found"]),
+)
+def test_only_found_sources_can_classify_prior_art(comparison, outcome):
+    data = dict(
+        queries=["term"],
+        sources=["https://example.org/study"],
+        finding="prior",
+        test="reproduce",
+        comparison=comparison,
+        outcome=outcome,
+    )
+    if outcome == "found":
+        assert LiteratureReport(**data).comparison == comparison
+    else:
+        with pytest.raises(ValueError):
+            LiteratureReport(**data)

@@ -56,6 +56,11 @@ CREATE TABLE IF NOT EXISTS cache_usage(actor TEXT PRIMARY KEY, tokens INTEGER);
 CREATE TABLE IF NOT EXISTS literature(
  task TEXT, direction TEXT, actor TEXT, lease INTEGER UNIQUE, outcome TEXT, seq INTEGER,
  PRIMARY KEY(task,direction));
+CREATE TABLE IF NOT EXISTS prior_trials(
+ id INTEGER PRIMARY KEY, source TEXT, actor TEXT, hypothesis TEXT, candidate TEXT, score INTEGER);
+CREATE TABLE IF NOT EXISTS reviews(
+ id INTEGER PRIMARY KEY, task TEXT, note_id INTEGER, revision INTEGER, mode TEXT,
+ question TEXT, lease INTEGER UNIQUE, report TEXT);
 CREATE TABLE IF NOT EXISTS note_revisions(
  note_id INTEGER, revision INTEGER, current INTEGER NOT NULL,
  title TEXT, title_key TEXT, summary TEXT, markdown TEXT, digest TEXT,
@@ -449,6 +454,17 @@ class Store:
                 ).fetchone()
                 if not search:
                     raise ValueError("No outstanding literature assignment")
+                if db.execute(
+                    "SELECT 1 FROM reviews WHERE lease=?", (lease,)
+                ).fetchone():
+                    if action.outcome == "found" and not action.comparison:
+                        raise ValueError(
+                            "Classify the comparison to the reviewed claim"
+                        )
+                    db.execute(
+                        "UPDATE reviews SET report=? WHERE lease=?",
+                        (action.model_dump_json(), lease),
+                    )
                 action = Post(text=action.message(*search))
             if isinstance(action, Quiet):
                 return
@@ -759,7 +775,9 @@ class Store:
             token=token,
         )
 
-    def experiment(self, actor: str, lease: int, trial: int | None = None) -> Row:
+    def experiment(
+        self, actor: str, lease: int, trial: int | None = None, prior: bool = False
+    ) -> Row:
         with self.transaction(False) as db:
             self.check_lease(db, actor, lease)
             if trial is None:
@@ -771,7 +789,13 @@ class Store:
                         problem=task, score=score[task], candidate=candidate[task]
                     )
                 return dict(score=score, candidate=candidate)
-            records = rows(db, "SELECT * FROM trials WHERE id=?", trial)
+            records = rows(
+                db,
+                "SELECT * FROM prior_trials WHERE id=?"
+                if prior
+                else "SELECT * FROM trials WHERE id=?",
+                trial,
+            )
             if not records:
                 raise ValueError("Unknown experiment")
             return records[0] | {"candidate": json.loads(records[0]["candidate"])}
@@ -914,6 +938,14 @@ class Store:
                         ]
             if actor == "supervisor":
                 if self.config.research:
+                    extra["research_notes"] = rows(
+                        db,
+                        "SELECT note_id,revision,title,summary FROM note_revisions WHERE current=1 ORDER BY updated DESC LIMIT 6",
+                    )
+                    extra["pending_reviews"] = rows(
+                        db,
+                        """SELECT r.id,r.note_id,r.revision,r.mode,r.question FROM reviews r JOIN note_revisions n USING(note_id,revision) WHERE n.current=1 AND report IS NULL ORDER BY id LIMIT 8""",
+                    )
                     extra["literature"] = rows(
                         db,
                         """SELECT task,direction,actor,seq,coalesce(outcome,
@@ -1004,6 +1036,10 @@ class Store:
             decisions = rows(db, "SELECT * FROM decisions ORDER BY id DESC LIMIT 100")
             for decision in decisions:
                 decision["evidence"] = json.loads(decision["evidence"])
+            if self.config.research:
+                from .notes import research_view
+
+                extra["research"] = research_view(db)
             extra["decisions"] = decisions
             extra["evaluations"] = self.pool.status()
             report = self.report
