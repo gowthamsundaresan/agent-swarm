@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id)
 const paths = {
+	Research: 'M3 4h6l3 2 3-2h6v15h-6l-3 2-3-2H3z M12 6v15',
 	Decisions: 'M4 5h16M4 12h7M4 19h6m4-3 2 2 5-6',
 	Resources: 'M3 4h18v6H3z M3 14h18v6H3z M6 7h1 M6 17h1',
 	Overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
@@ -288,7 +289,24 @@ function board() {
 	return `<div id="replying"></div><form id="send" class="compose"><select aria-label="Recipient" name="target">${options(targets, 'global')}</select><input name="text" required maxlength="2000" placeholder="Post an update or steer an agent…" aria-label="Message"><button class="primary">Send</button></form><section id="posts">${threads()}</section>`
 }
 let lastPost = 0
+function research() {
+ const {notes, searches, prior} = s.research
+ const details = notes.map((n) => {
+  const proof = n.evidence
+  const reviews = n.reviews.map((r) =>
+   `<div class="section"><b>${esc(r.mode)} #${r.id} · ${esc(r.report?.comparison || r.status)}</b> · ${esc(r.actor || 'Awaiting reviewer')}
+   <p>${esc(r.question)}</p>${r.report ? `<p>${esc(r.report.finding)}</p><p>Test · ${esc(r.report.test)}</p>${r.report.sources.map(link=>`<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(link)}</a>`).join('<br>')}` : ''}</div>`
+  ).join('')
+  return `<details class="pad" data-id="note-${n.note_id}-${n.revision}"><summary><b>${esc(n.title)}</b> · ${esc(n.kind || 'observation')} · ${n.reviews.length ? esc(n.reviews[0].report?.comparison || n.reviews[0].status) : 'unreviewed'}</summary>
+  <p class="muted">Note ${n.note_id} · revision ${n.revision} · ${esc(n.author)}${n.trials.length ? ' · Trials '+esc(n.trials.join(', ')) : ''}</p>
+  <p>${esc(n.summary)}</p>${proof ? `<b>Certified statement only · #${proof.id} · ${esc(proof.category)}</b><pre>${esc(JSON.stringify(proof.statement,null,2))}</pre>` : ''}${reviews}</details>`
+ }).join('')
+ return `<section class="panel research"><div class="panelHead"><h2>Research notes</h2><small>${prior} inherited trials</small></div>${details || empty('No findings recorded yet.')}</section>
+ <section class="panel section research"><div class="panelHead"><h2>Recent searches</h2></div>${searches.map((q,i)=>`<details class="pad" data-id="search-${q.seq || i}"><summary>${esc(q.actor)} · ${esc(q.outcome || 'assigned')}</summary><p>${esc(q.direction)}</p><pre>${esc(q.text || '')}</pre></details>`).join('') || empty('No searches yet.')}</section>`
+}
 function render() {
+ if (s.research && !$('nav').querySelector('[data-page="Research"]'))
+  $('nav').insertAdjacentHTML('beforeend', `<button data-page="Research" title="Research">${icon('Research')}Research</button>`)
 	const latestPost = s.messages[0]
 	if (
 		latestPost &&
@@ -325,7 +343,7 @@ function render() {
 			recipient.innerHTML = options(targets, recipient.value)
 	} else if (!['chart', 'range', 'filter', 'frontierX', 'frontierY', 'regime'].includes(document.activeElement.id)) {
 		$('view').innerHTML =
-			page === 'Decisions'
+			page === 'Research' ? research() : page === 'Decisions'
 				? decisions()
 				: page === 'Resources'
 				? resources()

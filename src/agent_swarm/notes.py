@@ -5,7 +5,7 @@ import sqlite3
 import time
 import unicodedata
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import Field, StringConstraints, model_validator
 
@@ -36,10 +36,16 @@ class Write(Strict):
     expected_revision: Number | None = None
     messages: list[Number] = Field(default_factory=list[int], max_length=12)
     trials: list[Number] = Field(default_factory=list[int], max_length=12)
+    kind: Literal["observation", "numerical", "conjecture", "mathematics"] = (
+        "observation"
+    )
+    certificate: Number | None = None
     reviewed: list[Number] = Field(default_factory=list[int], max_length=3)
 
     @model_validator(mode="after")
     def check_note(self) -> Self:
+        if (self.kind == "mathematics") != (self.certificate is not None):
+            raise ValueError("Mathematical notes need a published certificate")
         if not self.markdown.strip():
             raise ValueError("A note needs a body")
         if (self.note_id is None) != (self.expected_revision is None):
@@ -82,6 +88,8 @@ def read(db: sqlite3.Connection, request: Read) -> Row:
         return {"error": "No such note or revision"}
     result = dict(row)
     refs = json.loads(result.pop("refs"))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='reviews'").fetchone():
+        refs["reviews"] = reviews(db, request.note_id, row["revision"])
     return result | refs
 
 
@@ -101,7 +109,9 @@ def related(db: sqlite3.Connection, title: str) -> list[Row]:
     return [row for _, row in matches[:3]]
 
 
-def write(db: sqlite3.Connection, actor: str, action: Write) -> Row:
+def write(
+    db: sqlite3.Connection, actor: str, action: Write, evidence: Row | None = None
+) -> Row:
     title_key = key(action.title)
     digest = hashlib.sha256(action.markdown.replace("\r\n", "\n").encode()).hexdigest()
     note_id = action.note_id
@@ -136,7 +146,18 @@ def write(db: sqlite3.Connection, actor: str, action: Write) -> Row:
     for trial in action.trials:
         if not db.execute("SELECT 1 FROM trials WHERE id=?", (trial,)).fetchone():
             return dict(error="Unknown trial")
-    refs = json.dumps(dict(messages=action.messages, trials=action.trials))
+    if action.certificate is not None and (
+        not evidence or evidence.get("id") != action.certificate
+    ):
+        raise ValueError("Unknown certificate")
+    refs = json.dumps(
+        dict(
+            messages=action.messages,
+            trials=action.trials,
+            kind=action.kind,
+            evidence=evidence,
+        )
+    )
     if note_id is None:
         note_id = db.execute(
             "SELECT coalesce(max(note_id),0)+1 FROM note_revisions"
@@ -180,7 +201,12 @@ def run(store: Store, actor: str, lease: int, request: Search | Read | Write) ->
             return search(db, request)
         if isinstance(request, Read):
             return read(db, request)
-        return write(db, actor, request)
+        evidence = None
+        if request.certificate is not None:
+            if store.suite:
+                raise ValueError("A certificate requires a single problem")
+            evidence = store.problem.certificate(request.certificate)
+        return write(db, actor, request, evidence)
 
 
 def export(state: Path, output: Path) -> int:
@@ -206,9 +232,52 @@ def export(state: Path, output: Path) -> int:
             for name in ("messages", "trials"):
                 if note[name]:
                     lines.append(name.title() + " · " + ", ".join(map(str, note[name])))
+            for item in ("kind", "evidence", "reviews"):
+                if note.get(item):
+                    lines.append(json.dumps({item: note[item]}, ensure_ascii=False))
             with (output / f"note-{number}.md").open("x", encoding="utf-8") as file:
                 file.write("\n".join([*lines, "", note["markdown"], ""]))
             count += 1
         return count
     finally:
         db.close()
+
+
+def reviews(db: sqlite3.Connection, note_id: int, revision: int) -> list[Row]:
+    results: list[Row] = []
+    for row in db.execute(
+        """SELECT r.id,r.task,r.mode,r.question,r.report,l.actor,l.seq,
+        CASE WHEN r.report IS NOT NULL THEN l.outcome
+        WHEN a.lease IS NOT NULL THEN 'assigned' ELSE 'pending' END AS status
+        FROM reviews r LEFT JOIN literature l ON l.lease=r.lease
+        LEFT JOIN agents a ON a.lease=r.lease WHERE note_id=? AND revision=?
+        ORDER BY r.id DESC""",
+        (note_id, revision),
+    ):
+        item = dict(row)
+        if item["report"]:
+            item["report"] = json.loads(item["report"])
+        results.append(item)
+    return results
+
+
+def research_view(db: sqlite3.Connection) -> Row:
+    findings: list[Row] = []
+    for row in db.execute(
+        f"SELECT {HEADER},refs FROM note_revisions WHERE current=1 ORDER BY updated DESC LIMIT 50"
+    ):
+        item = dict(row)
+        item.update(json.loads(item.pop("refs")))
+        item["reviews"] = reviews(db, item["note_id"], item["revision"])[:5]
+        findings.append(item)
+    searches = [
+        dict(r)
+        for r in db.execute("""SELECT l.direction,l.actor,l.seq,l.outcome,e.text FROM literature l
+        LEFT JOIN events e ON e.seq=l.seq LEFT JOIN agents a ON a.lease=l.lease
+        WHERE l.seq IS NOT NULL OR a.lease IS NOT NULL ORDER BY l.lease DESC LIMIT 20""")
+    ]
+    return dict(
+        notes=findings,
+        searches=searches,
+        prior=db.execute("SELECT count(*) FROM prior_trials").fetchone()[0],
+    )

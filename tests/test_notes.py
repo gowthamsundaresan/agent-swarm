@@ -183,3 +183,13 @@ def test_search_pagination_and_bounds(tmp_path):
 @given(st.text(max_size=100))
 def test_title_keys_are_stable(title):
     assert notes.key(title) == notes.key("   " + title + "   ")
+
+
+def test_mathematics_requires_problem_certificate(tmp_path):
+    store = make(tmp_path)
+    turn = Turn(store, store.claim(), False)
+    with pytest.raises(ValidationError):
+        call(turn, "notes_write", **NOTE, kind="mathematics")
+    with pytest.raises(ValueError, match="certificate"):
+        call(turn, "notes_write", **NOTE, kind="mathematics", certificate=1)
+    assert not call(turn, "notes_search")["notes"]

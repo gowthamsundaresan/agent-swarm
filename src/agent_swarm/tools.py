@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, ValidationError
 from . import notes, sandbox, supervision
 from .config import Name, Post, Reply, Strict, Submit, SubmitFiles, Text
 from .context import notification
-from .literature import LiteratureReport
+from .literature import Assignment, LiteratureReport, schedule
 from .problem import encode, invoke, validate_candidate
 from .store import Row, Store
 
@@ -73,6 +73,7 @@ class Incumbent(Strict):
 class Experiment(Strict):
     trial: int = Field(gt=0)
     include_candidate: bool = True
+    prior: bool = False
 
 
 class Catalog(Strict):
@@ -97,7 +98,7 @@ TOOLS: dict[str, tuple[type[BaseModel], str]] = {
     "get_incumbent": (Incumbent, "Read the best verified candidate and its result."),
     "get_experiment": (
         Experiment,
-        "Read a trial by number. Set include_candidate to false for just the hypothesis, score and metadata.",
+        "Read a trial by number. Set prior=true for inherited experiments. Set include_candidate to false for just the hypothesis, score and metadata.",
     ),
     "submit_candidate": (
         Stage,
@@ -113,7 +114,7 @@ TOOLS: dict[str, tuple[type[BaseModel], str]] = {
     ),
     "notes_write": (
         notes.Write,
-        "Save findings useful beyond this conversation. Prefer revising a related note with note_id and expected_revision. Use the board for discussion.",
+        "Record findings. Mathematics requires a problem certificate ID. Only its exact statement is certified. Prefer revising a related note with note_id and expected_revision. Use the board for discussion.",
     ),
     "board_read": (
         Read,
@@ -155,6 +156,11 @@ class Turn:
         }
         if self.actor == "supervisor":
             self.tools.update(supervision.TOOLS)
+            if store.config.research and not store.demo:
+                self.tools["assign_research"] = (
+                    Assignment,
+                    "Queue independent prior-art search or challenge of a current note revision. Specify task for suites.",
+                )
         if agent.get("literature"):
             self.tools["report_literature"] = (
                 LiteratureReport,
@@ -248,6 +254,16 @@ class Turn:
             data: Row = {}
             if isinstance(action, (notes.Search, notes.Read, notes.Write)):
                 data = notes.run(self.store, self.actor, self.lease, action)
+            elif isinstance(action, Assignment):
+                task = action.task or self.store.config.problem
+                if self.store.suite:
+                    if task not in self.store.suite.problems:
+                        raise ValueError("Choose a suite task")
+                elif task != self.store.config.problem:
+                    raise ValueError("Unknown problem")
+                with self.store.transaction() as db:
+                    self.store.check_lease(db, self.actor, self.lease)
+                    data = dict(review=schedule(db, action, task))
             elif isinstance(action, supervision.Decision):
                 data = supervision.decide(
                     self.store, self.lease, action, self.observations
@@ -266,7 +282,12 @@ class Turn:
                     raise ValueError("Problem tool failed") from None
             elif isinstance(action, (Incumbent, Experiment)):
                 trial = action.trial if isinstance(action, Experiment) else None
-                data = self.store.experiment(self.actor, self.lease, trial)
+                data = self.store.experiment(
+                    self.actor,
+                    self.lease,
+                    trial,
+                    isinstance(action, Experiment) and action.prior,
+                )
                 if isinstance(action, Experiment) and not action.include_candidate:
                     data.pop("candidate")
             elif isinstance(action, Catalog):

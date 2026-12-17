@@ -73,6 +73,9 @@ class Problem(ABC):
     def compare(self, challenger: Score, incumbent: Score) -> bool:
         pass
 
+    def certificate(self, reference: int) -> dict[str, Any]:
+        raise ValueError("No certificate provider for this problem")
+
     def search_space_size(self) -> int | None:
         return None
 

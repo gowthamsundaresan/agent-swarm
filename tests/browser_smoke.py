@@ -102,6 +102,21 @@ def smoke(url):
         expect(page.locator("#view")).to_contain_text("Solution history")
         expect(page.locator(".mergeLog")).to_contain_text("Merge log")
         check_frontier(page)
+        page.evaluate("""() => {
+            s.research={prior:240, searches:[], notes:[{
+             note_id:1,revision:1,kind:'mathematics',author:'Atlas',
+             title:'<img onerror=alert(1)>',summary:'Check assumptions',trials:[],
+             evidence:{id:3,category:'lemma',statement:{lemma:'False → True'}},
+             reviews:[{id:2,mode:'challenge',status:'pending',question:'Already known?'}]
+            }]}
+            render()
+        }""")
+        page.locator("[data-page=Research]").click()
+        page.locator(".research summary").click()
+        expect(page.locator(".research img")).to_have_count(0)
+        expect(page.locator(".research pre")).to_contain_text("False → True")
+        expect(page.locator("#view")).to_contain_text("240 inherited trials")
+        expect(page.locator("#view")).to_contain_text("Already known?")
         assert not errors, errors
         browser.close()
 

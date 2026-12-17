@@ -949,3 +949,7 @@ details p {
 		font-size: 17px;
 	}
 }
+.research details { border-top: 1px solid var(--stroke); overflow-wrap: anywhere }
+.research summary { cursor: pointer; line-height: 1.6 }
+.research pre { white-space: pre-wrap; font-size: 12px }
+.research a { color: inherit; text-decoration: underline }
