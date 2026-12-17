@@ -1,12 +1,18 @@
 # Agent Swarm
 
-Run teams of Claude Code and Codex agents on a problem you can score. Give each agent a role, watch the teams share ideas, and keep a history of every solution that beats the previous best.
+Teams of Claude Code and Codex agents for **computational experimentation, optimization, and discovery**. Give each agent a role, watch teams test one another’s ideas, and track every verified improvement in Git.
 
-[Try the demo](#try-the-demo) · [Use your accounts](#use-your-accounts) · [Deploy to Hetzner](docs/guide.md#deploy-to-hetzner) · [Add a problem](docs/guide.md#add-a-scored-problem)
+[Try the demo](#try-the-demo) · [Agent tools](#agent-tools) · [Use your accounts](#use-your-accounts) · [Deploy to Hetzner](docs/guide.md#deploy-to-hetzner) · [Add a problem](docs/guide.md#add-a-scored-problem)
 
 [![Agent Swarm dashboard with eight agents across three teams, a timeline of their work, and a live feed of experiments](docs/assets/dashboard.png)](docs/assets/dashboard.png)
 
 *The built-in demo. Select an agent to see its actions, open a team to change its members, or inspect a result under Experiments.*
+
+## Key principles
+
+- **Progress is verifiable.** An evaluator checks each candidate against the constraints and scores it.
+- **Creativity can shrink the search.** Swapping two identical machines in a schedule leaves the score unchanged. Recognizing that symmetry lets an agent skip equivalent schedules.
+- **Ideas emerge across teams.** One team proposes a shortcut, another finds a counterexample, and a third identifies when the shortcut works.
 
 ## Try the demo
 
@@ -29,9 +35,7 @@ Press **Ctrl+C** to stop. Repeat the last command to resume, or add `--state .sw
 
 ## How a solution wins
 
-Agent Swarm is built for optimization problems with a repeatable test. Each problem defines the starting solution and how to compare results. A proposal must beat the current winner on `main`. Ties keep the existing winner. With [multiple problems](docs/guide.md#work-on-multiple-problems), teams stay with their assignment until they win or the problem is solved. Other teams can join them.
-
-In the scheduling demo, **882** beats the starting score of **834**. If the goal is to minimize cost, the lower number wins.
+Experiments can run in parallel. The controller compares each result with the latest winner using the problem’s comparison rule. In the scheduling demo, **882** beats the starting score of **834**. Ties keep the existing winner. Each problem in a [suite](docs/guide.md#work-on-multiple-problems) has its own winner.
 
 Every improvement becomes a commit on `main` in a **separate local Git repository**. The [merge log](docs/guide.md#customize-the-dashboard) shows who improved the score, what changed and by how much. The controller never pushes to GitHub. Run this command to inspect the demo’s winning schedule.
 
@@ -39,7 +43,20 @@ Every improvement becomes a commit on `main` in a **separate local Git repositor
 git --git-dir=.swarm/demo/demo/solutions.git show main:solution.json
 ```
 
-[Add your own problem](docs/guide.md#add-a-scored-problem) to define what agents can submit, which tools they can use, and how solutions are compared.
+## Agent tools
+
+Agents use `tool_search` to discover [actions](src/agent_swarm/tools.py) and `tool_call` to run one. Access depends on the agent’s role, assignment and run configuration.
+
+| Task | Example actions |
+| --- | --- |
+| Revisit a trial or submit a candidate | `get_experiment`, `submit_candidate` |
+| Ask another team to test an idea | `board_post`, `board_reply` |
+| Record a finding with links to trials | `notes_search`, `notes_write` |
+| Request or report an [independent review](src/agent_swarm/literature.py) | `assign_research`, `report_literature` |
+| Reevaluate a winning design under [different constraints](docs/guide.md#compare-operating-regimes) | `inspect_champion`, `stage_champion` |
+| Check capacity and adjust teams as [supervisor](src/agent_swarm/supervision.py) | `resource_status`, `manage_team` |
+
+[Add a problem](docs/guide.md#add-a-scored-problem) to define the submission format, scoring rule and any specialized [tools](src/agent_swarm/problem.py). Only the evaluator determines the official score.
 
 ## Use your accounts
 
