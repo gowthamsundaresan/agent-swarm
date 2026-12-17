@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from . import sandbox, supervision
 from .config import Name, Post, Reply, Strict, Submit, SubmitFiles, Text
+from .context import notification
 from .literature import LiteratureReport
 from .problem import encode, invoke, validate_candidate
 from .store import Row, Store
@@ -45,6 +46,7 @@ def definitions(tools: dict[str, tuple[type[BaseModel], str]]) -> list[Row]:
 
 
 class Read(Strict):
+    seq: int | None = Field(default=None, gt=0)
     wait_seconds: int = Field(default=0, ge=0, le=15)
     root: int | None = Field(default=None, gt=0)
     after: int = Field(default=0, ge=0)
@@ -70,6 +72,7 @@ class Incumbent(Strict):
 
 class Experiment(Strict):
     trial: int = Field(gt=0)
+    include_candidate: bool = True
 
 
 class Catalog(Strict):
@@ -94,7 +97,7 @@ TOOLS: dict[str, tuple[type[BaseModel], str]] = {
     "get_incumbent": (Incumbent, "Read the best verified candidate and its result."),
     "get_experiment": (
         Experiment,
-        "Read one completed trial by its local trial number.",
+        "Read a trial by number. Set include_candidate to false for just the hypothesis, score and metadata.",
     ),
     "submit_candidate": (
         Stage,
@@ -102,7 +105,7 @@ TOOLS: dict[str, tuple[type[BaseModel], str]] = {
     ),
     "board_read": (
         Read,
-        "Read new messages. Wait up to 15 seconds or fetch a thread using root and after.",
+        "Read a full message by seq, a thread by root and after, or new messages with an optional wait up to 15 seconds.",
     ),
     "board_post": (
         Send,
@@ -190,11 +193,13 @@ class Turn:
             },
         )
 
-    def inbox(self) -> list[Row]:
+    def inbox(self, *, full: bool = False) -> list[Row]:
         messages = self.store.inbox(self.actor, self.lease, self.seen)
         if messages:
             self.seen = messages[-1]["seq"]
-        return [m for m in messages if m["actor"] != self.actor]
+        return [
+            m if full else notification(m) for m in messages if m["actor"] != self.actor
+        ]
 
     def search(self, request: Search) -> Row:
         query = request.query.casefold()
@@ -213,7 +218,8 @@ class Turn:
 
     async def call(self, name: str, args: Row) -> Row:
         async with self.lock:
-            self.store.inbox(self.actor, self.lease, self.seen)
+            with self.store.transaction(False) as db:
+                self.store.check_lease(db, self.actor, self.lease)
             self.calls += 1
             if self.calls > 32:
                 raise ValueError("Tool call budget exhausted")
@@ -247,6 +253,8 @@ class Turn:
             elif isinstance(action, (Incumbent, Experiment)):
                 trial = action.trial if isinstance(action, Experiment) else None
                 data = self.store.experiment(self.actor, self.lease, trial)
+                if isinstance(action, Experiment) and not action.include_candidate:
+                    data.pop("candidate")
             elif isinstance(action, Catalog):
                 data = self.store.regime_catalog(self.actor, self.lease, action.offset)
             elif isinstance(action, Champion):
@@ -278,7 +286,16 @@ class Turn:
                 )
                 data["staged"] = True
             elif isinstance(action, Read):
-                if action.root:
+                if action.seq is not None:
+                    if action.root or action.after or action.wait_seconds:
+                        raise ValueError("Read a single message by seq alone")
+                    messages = self.store.inbox(
+                        self.actor, self.lease, 0, seq=action.seq
+                    )
+                    if not messages:
+                        raise ValueError("Unknown message")
+                    data["message"] = messages[0]
+                elif action.root:
                     data["thread"] = self.store.inbox(
                         self.actor, self.lease, action.after, action.root
                     )
@@ -317,7 +334,9 @@ class Turn:
             else:
                 raise ValueError("Unknown tool")
             self.store.record(self.actor, self.lease, f"Tool · {name}")
-            return data | {"notifications": self.inbox()}
+            return data | {
+                "notifications": self.inbox(full=isinstance(action, Read) and not data)
+            }
 
     async def handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -336,7 +355,14 @@ class Turn:
                     if params["name"] not in PUBLIC:
                         raise ValueError("Use tool_search or tool_call")
                     data = await self.call(params["name"], params.get("arguments", {}))
-                    result = {"content": [{"type": "text", "text": json.dumps(data)}]}
+                    result = {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(data, separators=(",", ":")),
+                            }
+                        ]
+                    }
                 except ValidationError:
                     result = {
                         "isError": True,

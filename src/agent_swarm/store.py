@@ -286,18 +286,25 @@ class Store:
             ).fetchone()[0]
 
     def inbox(
-        self, actor: str, lease: int, after: int, root: int | None = None
+        self,
+        actor: str,
+        lease: int,
+        after: int,
+        root: int | None = None,
+        *,
+        seq: int | None = None,
     ) -> list[Row]:
         with self.transaction(False) as db:
             self.check_lease(db, actor, lease)
+            scope = (actor, actor.split("/")[0], actor)
+            if seq is not None:
+                return rows(db, MESSAGES + VISIBLE + " AND e.seq=?", *scope, seq)
             return rows(
                 db,
                 MESSAGES
                 + VISIBLE
                 + " AND e.seq>? AND (? IS NULL OR coalesce(r.root,e.seq)=?) ORDER BY e.seq LIMIT 20",
-                actor,
-                actor.split("/")[0],
-                actor,
+                *scope,
                 after,
                 root,
                 root,

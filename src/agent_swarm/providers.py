@@ -18,6 +18,7 @@ from .config import (
     Submit,
     SubmitFiles,
 )
+from .context import experiment, notification
 from .literature import INSTRUCTIONS
 from .store import Row
 from .tools import PUBLIC, Turn
@@ -207,14 +208,20 @@ def prompt(config: Config, agent: Row, instruction: str, context: Row) -> str:
         live["incumbent"] = context.get("candidate")
         if len(json.dumps(live["incumbent"])) > 4096:
             live["incumbent"] = "Use get_incumbent"
-        live["experiments"] = context.get("experiments", [])[:5]
+        live["experiments"] = [
+            experiment(t) for t in context.get("experiments", [])[:5]
+        ]
     elif context.get("solved"):
         live["verified_score"] = live.pop("score", None)
     else:
         live.pop("score", None)
     seen = {m["seq"] for m in context.get("notifications", [])}
     for key in ("problem_discussion", "messages"):
-        recent = [m for m in context.get(key, []) if m["seq"] not in seen][:4]
+        if key == "messages" and agent.get("native"):
+            continue
+        recent = [
+            notification(m) for m in context.get(key, []) if m["seq"] not in seen
+        ][:4]
         if recent:
             live[key] = recent
             seen.update(m["seq"] for m in recent)
